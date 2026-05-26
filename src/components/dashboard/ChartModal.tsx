@@ -4,7 +4,6 @@ import {
   DialogContent,
   Box,
   useTheme,
-  useColorScheme,
 } from '@mui/material'
 import {
   LineChart,

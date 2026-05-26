@@ -1,4 +1,5 @@
 import { Box } from '@mui/material'
+import { useState } from 'react'
 import { Sidebar } from '../sidebar/Sidebar'
 import { MainContent } from '../main-content/MainContent'
 import { ThemeToggle } from '../theme-toggle/ThemeToggle'
@@ -9,6 +10,8 @@ interface LayoutProps {
 }
 
 export const Layout = ({ mode, onToggleTheme }: LayoutProps) => {
+  const [activeSection, setActiveSection] = useState<'Testing' | 'Development'>('Testing')
+
   return (
     <Box
       sx={{
@@ -34,8 +37,8 @@ export const Layout = ({ mode, onToggleTheme }: LayoutProps) => {
           position: 'relative',
         }}
       >
-        <Sidebar />
-        <MainContent />
+        <Sidebar activeSection={activeSection} onSectionChange={setActiveSection} />
+        <MainContent activeSection={activeSection} />
         <ThemeToggle mode={mode} onToggle={onToggleTheme} />
       </Box>
     </Box>

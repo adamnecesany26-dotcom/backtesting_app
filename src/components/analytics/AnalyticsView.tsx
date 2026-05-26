@@ -2,18 +2,8 @@ import { useState } from 'react'
 import { Box, Typography, Paper, List, ListItemButton, ListItemText } from '@mui/material'
 import { Category as CategoryIcon } from '@mui/icons-material'
 import { AnalyticsFundamentals } from './AnalyticsFundamentals'
-import { AnalyticsTechnicals } from './AnalyticsTechnicals'
-import { AnalyticsFinancials } from './AnalyticsFinancials'
-import { AnalyticsStrategy } from './AnalyticsStrategy'
-import { AnalyticsOther } from './AnalyticsOther'
 
-export const ANALYTICS_CATEGORIES = [
-  'Fundamentals',
-  'Technicals',
-  'Financials',
-  'Strategy',
-  'Other',
-] as const
+export const ANALYTICS_CATEGORIES = ['Fundamentals'] as const
 
 export type AnalyticsCategory = (typeof ANALYTICS_CATEGORIES)[number]
 
@@ -22,26 +12,9 @@ const SIDEBAR_WIDTH = 280
 export function AnalyticsView() {
   const [activeCategory, setActiveCategory] = useState<AnalyticsCategory>('Fundamentals')
 
-  const renderContent = () => {
-    switch (activeCategory) {
-      case 'Fundamentals':
-        return <AnalyticsFundamentals />
-      case 'Technicals':
-        return <AnalyticsTechnicals />
-      case 'Financials':
-        return <AnalyticsFinancials />
-      case 'Strategy':
-        return <AnalyticsStrategy />
-      case 'Other':
-        return <AnalyticsOther />
-      default:
-        return <AnalyticsFundamentals />
-    }
-  }
-
   return (
     <Box sx={{ display: 'flex', gap: 2, flexWrap: 'wrap' }}>
-      {/* Left sidebar – same style as Journal */}
+      {/* Left sidebar */}
       <Paper
         variant="outlined"
         sx={{
@@ -116,7 +89,7 @@ export function AnalyticsView() {
         <Typography variant="h6" sx={{ fontWeight: 600, mb: 2 }}>
           {activeCategory}
         </Typography>
-        {renderContent()}
+        <AnalyticsFundamentals />
       </Paper>
     </Box>
   )

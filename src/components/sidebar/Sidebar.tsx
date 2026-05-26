@@ -1,20 +1,14 @@
-import { useState } from 'react'
-import {
-  Box,
-  List,
-  ListItem,
-  ListItemButton,
-  ListItemText,
-} from '@mui/material'
+import { Box, List, ListItem, ListItemButton, ListItemText } from '@mui/material'
 import { motion } from 'framer-motion'
 import { UserAvatar } from './UserAvatar'
 
-interface SidebarProps {}
+interface SidebarProps {
+  activeSection: 'Testing' | 'Development'
+  onSectionChange: (section: 'Testing' | 'Development') => void
+}
 
-export const Sidebar = ({}: SidebarProps) => {
-  const [activeItem, setActiveItem] = useState<string>('Testing')
-
-  const menuItems = ['Testing', 'Battles']
+export const Sidebar = ({ activeSection, onSectionChange }: SidebarProps) => {
+  const menuItems: Array<'Testing' | 'Development'> = ['Testing', 'Development']
 
   return (
     <Box
@@ -48,23 +42,23 @@ export const Sidebar = ({}: SidebarProps) => {
               transition={{ delay: index * 0.1 }}
             >
               <ListItemButton
-                onClick={() => setActiveItem(item)}
+                onClick={() => onSectionChange(item)}
                 sx={{
                   borderRadius: 1.5,
                   py: 1.5,
                   px: 2,
                   transition: 'all 0.2s ease-in-out',
                   backgroundColor:
-                    activeItem === item
+                    activeSection === item
                       ? 'primary.main'
                       : 'transparent',
                   color:
-                    activeItem === item
+                    activeSection === item
                       ? 'primary.contrastText'
                       : 'text.primary',
                   '&:hover': {
                     backgroundColor:
-                      activeItem === item
+                      activeSection === item
                         ? 'primary.dark'
                         : 'action.hover',
                     transform: 'translateX(4px)',
@@ -74,7 +68,7 @@ export const Sidebar = ({}: SidebarProps) => {
                 <ListItemText
                   primary={item}
                   primaryTypographyProps={{
-                    fontWeight: activeItem === item ? 600 : 400,
+                    fontWeight: activeSection === item ? 600 : 400,
                     fontSize: '1rem',
                   }}
                 />

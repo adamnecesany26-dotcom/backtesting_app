@@ -4,7 +4,8 @@
  */
 
 import type { User, Session, Trade } from '../types'
-import type { TradeFormData } from '../types/tradeForm'
+import type { LegacyDetails } from '../types/tradeForm'
+import { isLegacyDetails, isTradeFormData, computeRMultiple } from '../types/tradeForm'
 
 const STORAGE_KEY_USER = 'trading-app-user'
 const STORAGE_KEY_SESSIONS = 'trading-app-sessions'
@@ -69,27 +70,44 @@ function normalizeTrade(t: Trade): Trade {
   let exit = typeof t.exitPrice === 'number' ? t.exitPrice : 0
 
   if (details) {
-    const de = details.entryPrice
-    const dx = details.exitPrice
+    const de = (details as Record<string, unknown>).entryPrice
+    const dx = (details as Record<string, unknown>).exitPrice
     if (entry === 0 && typeof de === 'number' && de > 0) entry = de
     if (entry === 0 && typeof de === 'string') {
       const n = Number(de)
       if (n > 0) entry = n
     }
-    if (typeof dx === 'number') exit = dx
-    if (typeof dx === 'string') {
-      const n = Number(dx)
-      if (!Number.isNaN(n)) exit = n
+    if (isLegacyDetails(details as LegacyDetails)) {
+      if (typeof dx === 'number') exit = dx
+      if (typeof dx === 'string') {
+        const n = Number(dx)
+        if (!Number.isNaN(n)) exit = n
+      }
     }
   }
 
   const out: Trade = { ...t, entryPrice: entry || t.entryPrice, exitPrice: exit !== 0 ? exit : t.exitPrice }
-  if (details && (details.entryPrice === undefined || details.exitPrice === undefined)) {
+  if (details && isLegacyDetails(details as LegacyDetails) && ((details as LegacyDetails).entryPrice === undefined || (details as LegacyDetails).exitPrice === undefined)) {
     out.details = {
       ...details,
-      entryPrice: entry || (details.entryPrice ?? 0),
-      exitPrice: exit !== 0 ? exit : (details.exitPrice ?? 0),
-    } as TradeFormData
+      entryPrice: entry || ((details as LegacyDetails).entryPrice ?? 0),
+      exitPrice: exit !== 0 ? exit : ((details as LegacyDetails).exitPrice ?? 0),
+    } as LegacyDetails
+  }
+  // Legacy: dopočítej R-multiple pro starý form, pokud má entry/exit/SL
+  const d = out.details as Record<string, unknown> | undefined
+  if (d && isTradeFormData(d) && 'slPrice' in d) {
+    const sl = Number(d.slPrice)
+    const entryNum = out.entryPrice ?? Number(d.entryPrice)
+    const exitNum = out.exitPrice ?? Number(d.exitPrice)
+    const rMult = d.rMultiple
+    const needR = sl && entryNum && exitNum && (rMult === '' || rMult === undefined || Number.isNaN(Number(rMult)))
+    if (needR) {
+      const computed = computeRMultiple(entryNum, exitNum, sl, out.side)
+      if (computed != null) {
+        out.details = { ...out.details, rMultiple: computed }
+      }
+    }
   }
   return out
 }
@@ -124,14 +142,49 @@ export function loadUser(): User | null {
   }
 }
 
-/**
- * Save sessions array to localStorage
- */
-export function saveSessions(sessions: Session[]): void {
+/** Odhad velikosti payloadu v bytech (pro kontrolu před uložením). Vrátí null při chybě serializace. */
+export function getSessionsPayloadSize(sessions: Session[]): number | null {
   try {
-    localStorage.setItem(STORAGE_KEY_SESSIONS, JSON.stringify(serializeDates(sessions)))
+    const serialized = serializeDates(sessions)
+    const json = JSON.stringify(serialized)
+    return new TextEncoder().encode(json).length
+  } catch {
+    return null
+  }
+}
+
+/** Maximální velikost payloadu v bytech. localStorage má typicky 5–10 MB na doménu; 4.8 MB nechává rezervu. */
+export const STORAGE_SAFE_LIMIT_BYTES = 4.8 * 1024 * 1024
+
+/**
+ * Save sessions array to localStorage.
+ * Při chybě (QuotaExceeded, serializace) zaloguje, vyvolá alert a vrátí false.
+ * Vrátí true jen při úspěšném uložení.
+ */
+export function saveSessions(sessions: Session[]): boolean {
+  try {
+    const serialized = serializeDates(sessions)
+    const json = JSON.stringify(serialized)
+    const size = new TextEncoder().encode(json).length
+    if (size > STORAGE_SAFE_LIMIT_BYTES) {
+      console.error('Save sessions: payload too large', size, 'bytes')
+      alert(
+        'Data jsou příliš velká na uložení (' +
+          Math.round(size / 1024) +
+          ' KB). Odeberte některé obrázky z galerie u obchodů a zkuste znovu.'
+      )
+      return false
+    }
+    localStorage.setItem(STORAGE_KEY_SESSIONS, json)
+    return true
   } catch (error) {
+    const msg =
+      error instanceof Error && error.name === 'QuotaExceededError'
+        ? 'Úložiště je plné (příliš mnoho obchodů nebo velké obrázky v galerii). Odeberte obrázky a zkuste znovu.'
+        : 'Uložení se nezdařilo: ' + (error instanceof Error ? error.message : String(error))
     console.error('Failed to save sessions to localStorage:', error)
+    alert(msg)
+    return false
   }
 }
 
@@ -144,10 +197,14 @@ export function loadSessions(): Session[] {
     if (!raw) return []
     const parsed = JSON.parse(raw)
     const sessions = deserializeDates(parsed) as Session[]
-    return sessions.map((s) => ({
-      ...s,
-      trades: (s.trades || []).map(normalizeTrade),
-    }))
+    return sessions.map((s) => {
+      const raw = s as Session & { dayTrades?: Trade[]; swingTrades?: Trade[] }
+      const legacyTrades =
+        raw.trades?.length ? raw.trades : [...(raw.dayTrades || []), ...(raw.swingTrades || [])]
+      const trades = (legacyTrades || []).map(normalizeTrade)
+      const { dayTrades: _d, swingTrades: _s, ...rest } = raw
+      return { ...rest, trades } as Session
+    })
   } catch (error) {
     console.error('Failed to load sessions from localStorage:', error)
     return []

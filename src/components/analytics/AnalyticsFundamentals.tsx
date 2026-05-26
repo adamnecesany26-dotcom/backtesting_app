@@ -1,207 +1,115 @@
-import { useMemo, useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import {
   Box,
-  Grid,
-  Typography,
-  Paper,
-  Table,
-  TableBody,
-  TableCell,
-  TableContainer,
-  TableHead,
-  TableRow,
   FormControl,
   InputLabel,
   Select,
   MenuItem,
+  Checkbox,
+  FormControlLabel,
+  Typography,
 } from '@mui/material'
 import {
   createChart,
   ColorType,
   CandlestickSeries,
+  LineSeries,
   createSeriesMarkers,
   type UTCTimestamp,
   type SeriesMarker,
+  type ISeriesMarkersPluginApi,
 } from 'lightweight-charts'
-import { loadBarsForDayRange, aggregateBars } from '../../utils/priceDataLoader'
-import { loadCPIData } from '../../utils/cpiDataLoader'
-import { StatCard } from '../dashboard/StatCard'
-import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip } from 'recharts'
-import { useSession } from '../../context/SessionContext'
-import type { Trade } from '../../types'
+import { loadBarsForDateRange, aggregateBars, aggregateDailyToWeekly } from '../../utils/priceDataLoader'
+import type { DayBar } from '../../utils/priceDataLoader'
+import { loadCPIData, type RedFolderNewsType } from '../../utils/cpiDataLoader'
+import { loadEarningsData } from '../../utils/earningsDataLoader'
+import { loadFederalFundsRateData } from '../../utils/federalFundsRateLoader'
+import { loadGCBarsForDateRange } from '../../utils/gcDataLoader'
+import { loadDXYBarsForDateRange } from '../../utils/dxyDataLoader'
+import { loadTreasury10YBarsForDateRange } from '../../utils/treasury10YLoader'
+import { loadTreasury2YBarsForDateRange } from '../../utils/treasury2YLoader'
+import { loadM2SLBarsForDateRange } from '../../utils/m2slLoader'
+import { loadVIXBarsForDateRange } from '../../utils/vixLoader'
+import { loadMESBarsForDateRange } from '../../utils/mesDataLoader'
 
 const YEAR_MIN = 2020
 const YEAR_MAX = 2026
 const MINUTES_PER_DAY = 24 * 60
 
-const formatUsd = (n: number) =>
-  new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: 'USD',
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 0,
-  }).format(n)
+/** Možnosti Red folder news pro markery na grafu. */
+const RED_FOLDER_NEWS_CHART_OPTIONS = [
+  'CPI y/y',
+  'CPI core m/m',
+  'Core PPI m/m',
+  'Core PCE price index',
+  'Average hourly earnings',
+  'ADP non-farm employment',
+  'ISM manufacturing PMI',
+  'ISM services PMI',
+  'JOLTS job openings',
+  'Non-farm employment',
+  'Unemployment claims',
+  'Federal funds rate',
+] as const
 
-const formatPercent = (n: number) => `${n.toFixed(1)}%`
+/** Mag7 tickery pro Earnings graf. */
+const MAG7_TICKERS = ['AAPL', 'MSFT', 'GOOGL', 'AMZN', 'META', 'TSLA', 'NVDA'] as const
 
-function tradeDateKey(t: Trade): string {
-  const d = t.details?.date
-  if (d) return typeof d === 'string' ? d.slice(0, 10) : ''
-  const et = t.entryTime
-  if (et instanceof Date) return et.toISOString().slice(0, 10)
-  return String(et).slice(0, 10)
-}
-
-/** Trades that have at least one red folder news row (by type) */
-function tradesForRedFolderType(trades: Trade[], newsType: string): Trade[] {
-  return trades.filter(
-    (t) =>
-      t.details?.redFolderNews?.some(
-        (row) => row.type?.toLowerCase().trim() === newsType.toLowerCase().trim()
-      )
-  )
-}
-
-export interface RedFolderNewsStatsRow {
-  type: string
-  trades: number
-  winRate: number
-  avgWin: number
-  avgLoss: number
-  longWinRate: number | null
-  shortWinRate: number | null
-}
-
-function computeRedFolderNewsStats(trades: Trade[]): RedFolderNewsStatsRow[] {
-  const withNews = trades.filter((t) => t.details?.redFolderNews?.length)
-  const typesSet = new Set<string>()
-  withNews.forEach((t) =>
-    t.details!.redFolderNews.forEach((row) => {
-      const type = (row.type || '').trim()
-      if (type) typesSet.add(type)
-    })
-  )
-  const types = Array.from(typesSet).sort()
-
-  return types.map((type) => {
-    const forType = tradesForRedFolderType(trades, type)
-    const wins = forType.filter((t) => t.pnl > 0)
-    const losses = forType.filter((t) => t.pnl < 0)
-    const longs = forType.filter((t) => t.side === 'long')
-    const shorts = forType.filter((t) => t.side === 'short')
-
-    const winRate = forType.length ? (wins.length / forType.length) * 100 : 0
-    const avgWin = wins.length ? wins.reduce((s, t) => s + t.pnl, 0) / wins.length : 0
-    const avgLoss = losses.length
-      ? Math.abs(losses.reduce((s, t) => s + t.pnl, 0) / losses.length)
-      : 0
-    const longWinRate =
-      longs.length > 0
-        ? (longs.filter((t) => t.pnl > 0).length / longs.length) * 100
-        : null
-    const shortWinRate =
-      shorts.length > 0
-        ? (shorts.filter((t) => t.pnl > 0).length / shorts.length) * 100
-        : null
-
-    return {
-      type,
-      trades: forType.length,
-      winRate,
-      avgWin,
-      avgLoss,
-      longWinRate,
-      shortWinRate,
-    }
-  })
-}
-
-/** Trades that have at least one earnings row with this ticker */
-function tradesForEarningsTicker(trades: Trade[], ticker: string): Trade[] {
-  return trades.filter((t) =>
-    t.details?.earnings?.some(
-      (row) => (row.ticker || '').trim().toUpperCase() === ticker.trim().toUpperCase()
-    )
-  )
-}
-
-export interface EarningsStatsRow {
-  ticker: string
-  trades: number
-  winRate: number
-  avgWin: number
-  avgLoss: number
-  longWinRate: number | null
-  shortWinRate: number | null
-}
-
-function computeEarningsStats(trades: Trade[]): EarningsStatsRow[] {
-  const withEarnings = trades.filter((t) => t.details?.earnings?.length)
-  const tickersSet = new Set<string>()
-  withEarnings.forEach((t) =>
-    t.details!.earnings.forEach((row) => {
-      const ticker = (row.ticker || '').trim()
-      if (ticker) tickersSet.add(ticker.toUpperCase())
-    })
-  )
-  const tickers = Array.from(tickersSet).sort()
-
-  return tickers.map((ticker) => {
-    const forTicker = tradesForEarningsTicker(trades, ticker)
-    const wins = forTicker.filter((t) => t.pnl > 0)
-    const losses = forTicker.filter((t) => t.pnl < 0)
-    const longs = forTicker.filter((t) => t.side === 'long')
-    const shorts = forTicker.filter((t) => t.side === 'short')
-
-    const winRate = forTicker.length ? (wins.length / forTicker.length) * 100 : 0
-    const avgWin = wins.length ? wins.reduce((s, t) => s + t.pnl, 0) / wins.length : 0
-    const avgLoss = losses.length
-      ? Math.abs(losses.reduce((s, t) => s + t.pnl, 0) / losses.length)
-      : 0
-    const longWinRate =
-      longs.length > 0
-        ? (longs.filter((t) => t.pnl > 0).length / longs.length) * 100
-        : null
-    const shortWinRate =
-      shorts.length > 0
-        ? (shorts.filter((t) => t.pnl > 0).length / shorts.length) * 100
-        : null
-
-    return {
-      ticker,
-      trades: forTicker.length,
-      winRate,
-      avgWin,
-      avgLoss,
-      longWinRate,
-      shortWinRate,
-    }
-  })
-}
-
-const PIE_COLORS = ['#2196f3', '#4caf50', '#ff9800', '#9c27b0', '#00bcd4', '#795548']
-
-export type FundamentalsSubTab = 'Overview' | 'Charts'
-
-/** 1D graf pro vybraný rok (MNQ, denní svíčky). */
+/** Graf pro vybrané období (MNQ, denní nebo týdenní svíčky). */
 function FundamentalsChartsBlock() {
   const containerRef = useRef<HTMLDivElement>(null)
   const chartRef = useRef<ReturnType<typeof createChart> | null>(null)
+  const seriesMarkersApiRef = useRef<ISeriesMarkersPluginApi<UTCTimestamp> | null>(null)
+  const cpiMarkersRef = useRef<Record<RedFolderNewsType, Array<SeriesMarker<UTCTimestamp> & { originalText?: string }>>>({
+    'CPI y/y': [],
+    'CPI core m/m': [],
+    'Core PPI m/m': [],
+    'Core PCE price index': [],
+    'Average hourly earnings': [],
+    'ADP non-farm employment': [],
+    'ISM manufacturing PMI': [],
+    'ISM services PMI': [],
+    'JOLTS job openings': [],
+    'Non-farm employment': [],
+    'Unemployment claims': [],
+    'Federal funds rate': [],
+  })
+  const [timeframe, setTimeframe] = useState<'1D' | '1W'>('1D')
+  const [period, setPeriod] = useState<'year' | '5years'>('year')
   const [year, setYear] = useState(() => new Date().getFullYear())
   const [loading, setLoading] = useState(true)
+  const [selectedRedFolder, setSelectedRedFolder] = useState<string[]>([...RED_FOLDER_NEWS_CHART_OPTIONS])
+  const [showMarkerText, setShowMarkerText] = useState(true)
 
   useEffect(() => {
     if (!containerRef.current) return
     let cancelled = false
     setLoading(true)
-    const lastDayOfYear = new Date(year, 11, 31)
-    const daysInYear = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0) ? 366 : 365
-    const daysBack = daysInYear - 1
 
-    loadBarsForDayRange(lastDayOfYear, daysBack, 'MNQ')
-      .then((bars) => {
+    // Urči rozsah dat podle period
+    let endDate: Date
+    let startDate: Date
+    if (period === '5years') {
+      endDate = new Date()
+      endDate.setHours(23, 59, 59, 999)
+      // Data začínají v MARCH 2020, použijeme všechna dostupná data
+      startDate = new Date(2020, 2, 1) // MARCH 2020 (měsíc je 0-indexovaný)
+      startDate.setHours(0, 0, 0, 0)
+    } else {
+      endDate = new Date(year, 11, 31)
+      endDate.setHours(23, 59, 59, 999)
+      startDate = new Date(year, 0, 1) // 1. leden vybraného roku
+      startDate.setHours(0, 0, 0, 0)
+    }
+
+    seriesMarkersApiRef.current = null
+
+    // Načti všechna dostupná data v rozsahu (i když některé dny chybí)
+    loadBarsForDateRange(startDate, endDate, 'MNQ')
+      .then((bars: DayBar[]) => {
         if (cancelled || !containerRef.current) return
         const dailyBars = aggregateBars(bars, MINUTES_PER_DAY)
+        const chartBars = timeframe === '1W' ? aggregateDailyToWeekly(dailyBars) : dailyBars
         setLoading(false)
 
         while (containerRef.current.firstChild) {
@@ -223,7 +131,7 @@ function FundamentalsChartsBlock() {
         })
         chartRef.current = chart
 
-        if (dailyBars.length > 0) {
+        if (chartBars.length > 0) {
           const series = chart.addSeries(CandlestickSeries, {
             upColor: '#26a69a',
             downColor: '#ef5350',
@@ -232,7 +140,7 @@ function FundamentalsChartsBlock() {
             wickDownColor: '#ef5350',
           })
           series.setData(
-            dailyBars.map((b) => ({
+            chartBars.map((b) => ({
               time: b.time as UTCTimestamp,
               open: b.open,
               high: b.high,
@@ -243,32 +151,731 @@ function FundamentalsChartsBlock() {
 
           loadCPIData().then((cpiRows) => {
             if (cancelled || !containerRef.current) return
-            const yearStart = new Date(year, 0, 1).getTime()
-            const yearEnd = new Date(year, 11, 31, 23, 59, 59).getTime()
-            const cpiInYear = cpiRows.filter(
-              (r) => r.date.getTime() >= yearStart && r.date.getTime() <= yearEnd
+            // Filtruj CPI data podle vybraného období (stejný rozsah jako graf)
+            const periodStart = startDate.getTime()
+            const periodEnd = endDate.getTime()
+            const cpiFiltered = cpiRows.filter(
+              (r) => r.date.getTime() >= periodStart && r.date.getTime() <= periodEnd
             )
-            const markers: SeriesMarker<UTCTimestamp>[] = cpiInYear.map((r) => {
+
+            const markersByType: Record<RedFolderNewsType, SeriesMarker<UTCTimestamp>[]> = {
+              'CPI y/y': [],
+              'CPI core m/m': [],
+              'Core PPI m/m': [],
+              'Core PCE price index': [],
+              'Average hourly earnings': [],
+              'ADP non-farm employment': [],
+              'ISM manufacturing PMI': [],
+              'ISM services PMI': [],
+              'JOLTS job openings': [],
+              'Non-farm employment': [],
+              'Unemployment claims': [],
+              'Federal funds rate': [],
+            }
+
+            cpiFiltered.forEach((r) => {
               const timeSec = Math.floor(
                 Date.UTC(r.date.getFullYear(), r.date.getMonth(), r.date.getDate()) / 1000
               ) as UTCTimestamp
-              const isGood = r.actual < r.forecast // Actual < Forecast = klesá inflace, zelená
-              return {
+              
+              // Logika barev podle typu:
+              // CPI: actual < forecast = zelená (klesá inflace)
+              // Core PPI, Core PCE, Average hourly earnings, ADP, ISM, JOLTS, Non-farm: actual > forecast = červená
+              // Unemployment claims: actual > forecast = zelená (více žádostí = špatně pro ekonomiku, ale zelená protože je to "dobré" pro trh)
+              let isGood: boolean
+              let text: string
+              
+              if (r.type === 'CPI y/y' || r.type === 'CPI core m/m') {
+                isGood = r.actual < r.forecast
+                text = r.type === 'CPI y/y' ? 'CPI y/y' : 'CPI core'
+              } else if (r.type === 'Core PPI m/m') {
+                isGood = r.actual <= r.forecast
+                text = 'PPI'
+              } else if (r.type === 'Unemployment claims') {
+                // Opačná logika: actual > forecast = zelená
+                isGood = r.actual > r.forecast
+                text = 'Unemp'
+              } else {
+                // Všechny ostatní: actual > forecast = červená
+                isGood = r.actual <= r.forecast
+                text = r.type === 'Core PCE price index' ? 'PCE' :
+                       r.type === 'Average hourly earnings' ? 'Earnings' :
+                       r.type === 'ADP non-farm employment' ? 'ADP' :
+                       r.type === 'ISM manufacturing PMI' ? 'ISM M' :
+                       r.type === 'ISM services PMI' ? 'ISM S' :
+                       r.type === 'JOLTS job openings' ? 'JOLTS' :
+                       r.type === 'Non-farm employment' ? 'NFP' :
+                       r.type === 'Federal funds rate' ? 'Fed Rate' : r.type
+              }
+              
+              const marker: SeriesMarker<UTCTimestamp> & { originalText?: string } = {
                 time: timeSec,
                 position: 'aboveBar' as const,
                 color: isGood ? '#4caf50' : '#ef5350',
                 shape: 'circle' as const,
-                text: 'CPI',
+                text: showMarkerText ? text : '',
                 size: 1,
+                originalText: text, // Ulož původní text pro pozdější použití
+              }
+              markersByType[r.type].push(marker)
+            })
+
+            cpiMarkersRef.current = markersByType
+
+            // Filtruj markery podle výběru v multiselectu
+            const filteredMarkers: SeriesMarker<UTCTimestamp>[] = []
+            RED_FOLDER_NEWS_CHART_OPTIONS.forEach((option) => {
+              if (selectedRedFolder.includes(option)) {
+                filteredMarkers.push(...markersByType[option])
               }
             })
-            if (markers.length > 0) {
-              createSeriesMarkers(series, markers)
-            }
+
+            const api = createSeriesMarkers(series, filteredMarkers)
+            seriesMarkersApiRef.current = api as ISeriesMarkersPluginApi<UTCTimestamp>
           })
 
           chart.timeScale().fitContent()
         }
+      })
+      .catch(() => setLoading(false))
+
+    const handleResize = () => {
+      if (containerRef.current && chartRef.current) {
+        chartRef.current.applyOptions({ width: containerRef.current.clientWidth })
+      }
+    }
+    window.addEventListener('resize', handleResize)
+    return () => {
+      cancelled = true
+      seriesMarkersApiRef.current = null
+      window.removeEventListener('resize', handleResize)
+      if (chartRef.current) {
+        chartRef.current.remove()
+        chartRef.current = null
+      }
+    }
+  }, [year, timeframe, period, showMarkerText])
+
+  useEffect(() => {
+    const api = seriesMarkersApiRef.current
+    if (!api) return
+
+    const markersByType = cpiMarkersRef.current
+    const filteredMarkers: SeriesMarker<UTCTimestamp>[] = []
+    RED_FOLDER_NEWS_CHART_OPTIONS.forEach((option) => {
+      if (selectedRedFolder.includes(option)) {
+        const markers = markersByType[option].map((m) => ({
+          ...m,
+          text: showMarkerText ? (m.originalText || m.text) : '',
+        }))
+        filteredMarkers.push(...markers)
+      }
+    })
+    api.setMarkers(filteredMarkers)
+  }, [selectedRedFolder, showMarkerText])
+
+  return (
+    <Box>
+      <Typography variant="h6" sx={{ mb: 2, fontWeight: 600 }}>
+        Red Folder News
+      </Typography>
+      <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 2, mb: 2 }}>
+        <FormControl size="small" sx={{ minWidth: 120 }}>
+          <InputLabel id="fundamentals-chart-timeframe">Timeframe</InputLabel>
+          <Select
+            labelId="fundamentals-chart-timeframe"
+            value={timeframe}
+            label="Timeframe"
+            onChange={(e) => setTimeframe(e.target.value as '1D' | '1W')}
+          >
+            <MenuItem value="1D">1D</MenuItem>
+            <MenuItem value="1W">1W</MenuItem>
+          </Select>
+        </FormControl>
+        <FormControl size="small" sx={{ minWidth: 120 }}>
+          <InputLabel id="fundamentals-chart-period">Období</InputLabel>
+          <Select
+            labelId="fundamentals-chart-period"
+            value={period}
+            label="Období"
+            onChange={(e) => setPeriod(e.target.value as 'year' | '5years')}
+          >
+            <MenuItem value="year">Rok</MenuItem>
+            <MenuItem value="5years">5 let</MenuItem>
+          </Select>
+        </FormControl>
+        {period === 'year' && (
+          <FormControl size="small" sx={{ minWidth: 120 }}>
+            <InputLabel id="fundamentals-chart-year">Rok</InputLabel>
+            <Select
+              labelId="fundamentals-chart-year"
+              value={year}
+              label="Rok"
+              onChange={(e) => setYear(Number(e.target.value))}
+            >
+              {Array.from({ length: YEAR_MAX - YEAR_MIN + 1 }, (_, i) => YEAR_MIN + i).map((y) => (
+                <MenuItem key={y} value={y}>
+                  {y}
+                </MenuItem>
+              ))}
+            </Select>
+          </FormControl>
+        )}
+        <FormControl size="small" sx={{ minWidth: 200, maxWidth: 400 }}>
+          <InputLabel id="fundamentals-chart-redfolder">Red folder news</InputLabel>
+          <Select
+            labelId="fundamentals-chart-redfolder"
+            multiple
+            value={selectedRedFolder}
+            label="Red folder news"
+            onChange={(e) => setSelectedRedFolder(typeof e.target.value === 'string' ? e.target.value.split(',') : e.target.value)}
+            renderValue={(selected) => {
+              const selectedArray = selected as string[]
+              if (selectedArray.length === 0) return ''
+              if (selectedArray.length === 1) return selectedArray[0]
+              const text = selectedArray.join(', ')
+              // Pokud je text delší než cca 50 znaků, zobraz počet místo seznamu
+              if (text.length > 50) {
+                return `${selectedArray.length} položek`
+              }
+              return text
+            }}
+            sx={{
+              '& .MuiSelect-select': {
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+              },
+            }}
+          >
+            {RED_FOLDER_NEWS_CHART_OPTIONS.map((opt) => (
+              <MenuItem key={opt} value={opt}>
+                {opt}
+              </MenuItem>
+            ))}
+          </Select>
+        </FormControl>
+        <FormControlLabel
+          control={
+            <Checkbox
+              checked={showMarkerText}
+              onChange={(e) => setShowMarkerText(e.target.checked)}
+            />
+          }
+          label="Zobrazit texty markerů"
+        />
+      </Box>
+      <Box sx={{ width: '100%', minHeight: 420, position: 'relative' }}>
+        {loading && (
+          <Box
+            sx={{
+              position: 'absolute',
+              inset: 0,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              background: '#131722',
+              color: '#d1d4dc',
+              fontSize: '0.875rem',
+            }}
+          >
+            Načítám data…
+          </Box>
+        )}
+        <div ref={containerRef} style={{ width: '100%', minHeight: 420 }} />
+      </Box>
+    </Box>
+  )
+}
+
+/** Graf pro Earnings - podobný jako Red folder news, ale s Mag7 tickery. */
+function EarningsChartsBlock() {
+  const containerRef = useRef<HTMLDivElement>(null)
+  const chartRef = useRef<ReturnType<typeof createChart> | null>(null)
+  const seriesMarkersApiRef = useRef<ISeriesMarkersPluginApi<UTCTimestamp> | null>(null)
+  const earningsMarkersRef = useRef<Record<string, SeriesMarker<UTCTimestamp>[]>>({})
+  const [timeframe, setTimeframe] = useState<'1D' | '1W'>('1D')
+  const [period, setPeriod] = useState<'year' | '5years'>('year')
+  const [year, setYear] = useState(() => new Date().getFullYear())
+  const [loading, setLoading] = useState(true)
+  const [selectedTickers, setSelectedTickers] = useState<string[]>([...MAG7_TICKERS])
+
+  useEffect(() => {
+    if (!containerRef.current) return
+    let cancelled = false
+    setLoading(true)
+
+    // Urči rozsah dat podle period
+    let endDate: Date
+    let startDate: Date
+    if (period === '5years') {
+      endDate = new Date()
+      endDate.setHours(23, 59, 59, 999)
+      startDate = new Date(2020, 2, 1) // MARCH 2020
+      startDate.setHours(0, 0, 0, 0)
+    } else {
+      endDate = new Date(year, 11, 31)
+      endDate.setHours(23, 59, 59, 999)
+      startDate = new Date(year, 0, 1)
+      startDate.setHours(0, 0, 0, 0)
+    }
+
+    seriesMarkersApiRef.current = null
+
+    loadBarsForDateRange(startDate, endDate, 'MNQ')
+      .then((bars: DayBar[]) => {
+        if (cancelled || !containerRef.current) return
+        const dailyBars = aggregateBars(bars, MINUTES_PER_DAY)
+        const chartBars = timeframe === '1W' ? aggregateDailyToWeekly(dailyBars) : dailyBars
+        setLoading(false)
+
+        while (containerRef.current.firstChild) {
+          containerRef.current.removeChild(containerRef.current.firstChild)
+        }
+        const chart = createChart(containerRef.current, {
+          layout: {
+            background: { type: ColorType.Solid, color: '#131722' },
+            textColor: '#d1d4dc',
+          },
+          grid: {
+            vertLines: { color: '#2B2B43' },
+            horzLines: { color: '#363C4E' },
+          },
+          width: containerRef.current.clientWidth,
+          height: 420,
+          rightPriceScale: { borderColor: '#485c7b', scaleMargins: { top: 0.1, bottom: 0.1 } },
+          timeScale: { borderColor: '#485c7b', timeVisible: true, secondsVisible: false },
+        })
+        chartRef.current = chart
+
+        if (chartBars.length > 0) {
+          const series = chart.addSeries(CandlestickSeries, {
+            upColor: '#26a69a',
+            downColor: '#ef5350',
+            borderVisible: true,
+            wickUpColor: '#26a69a',
+            wickDownColor: '#ef5350',
+          })
+          series.setData(
+            chartBars.map((b) => ({
+              time: b.time as UTCTimestamp,
+              open: b.open,
+              high: b.high,
+              low: b.low,
+              close: b.close,
+            }))
+          )
+
+          loadEarningsData(selectedTickers).then((earningsRows) => {
+            if (cancelled || !containerRef.current) return
+            const periodStart = startDate.getTime()
+            const periodEnd = endDate.getTime()
+            const earningsFiltered = earningsRows.filter(
+              (r) => r.date.getTime() >= periodStart && r.date.getTime() <= periodEnd
+            )
+
+            const markersByTicker: Record<string, SeriesMarker<UTCTimestamp>[]> = {}
+            MAG7_TICKERS.forEach((ticker) => {
+              markersByTicker[ticker] = []
+            })
+
+            earningsFiltered.forEach((r) => {
+              if (!selectedTickers.includes(r.ticker)) return
+              const timeSec = Math.floor(
+                Date.UTC(r.date.getFullYear(), r.date.getMonth(), r.date.getDate()) / 1000
+              ) as UTCTimestamp
+              // Zelená pokud actual > forecast (překonal očekávání)
+              const isGood = r.actualEps !== undefined && r.forecastEps !== undefined && r.actualEps > r.forecastEps
+              const marker: SeriesMarker<UTCTimestamp> = {
+                time: timeSec,
+                position: 'aboveBar' as const,
+                color: isGood ? '#4caf50' : '#ef5350',
+                shape: 'circle' as const,
+                text: r.ticker,
+                size: 1,
+              }
+              if (!markersByTicker[r.ticker]) {
+                markersByTicker[r.ticker] = []
+              }
+              markersByTicker[r.ticker].push(marker)
+            })
+
+            earningsMarkersRef.current = markersByTicker
+
+            // Filtruj markery podle výběru v multiselectu
+            const filteredMarkers: SeriesMarker<UTCTimestamp>[] = []
+            selectedTickers.forEach((ticker) => {
+              if (markersByTicker[ticker]) {
+                filteredMarkers.push(...markersByTicker[ticker])
+              }
+            })
+
+            const api = createSeriesMarkers(series, filteredMarkers)
+            seriesMarkersApiRef.current = api as ISeriesMarkersPluginApi<UTCTimestamp>
+          })
+
+          chart.timeScale().fitContent()
+        }
+      })
+      .catch(() => setLoading(false))
+
+    const handleResize = () => {
+      if (containerRef.current && chartRef.current) {
+        chartRef.current.applyOptions({ width: containerRef.current.clientWidth })
+      }
+    }
+    window.addEventListener('resize', handleResize)
+    return () => {
+      cancelled = true
+      seriesMarkersApiRef.current = null
+      window.removeEventListener('resize', handleResize)
+      if (chartRef.current) {
+        chartRef.current.remove()
+        chartRef.current = null
+      }
+    }
+  }, [year, timeframe, period, selectedTickers])
+
+  useEffect(() => {
+    const api = seriesMarkersApiRef.current
+    if (!api) return
+
+    const markersByTicker = earningsMarkersRef.current
+    const filteredMarkers: SeriesMarker<UTCTimestamp>[] = []
+    selectedTickers.forEach((ticker) => {
+      if (markersByTicker[ticker]) {
+        filteredMarkers.push(...markersByTicker[ticker])
+      }
+    })
+    api.setMarkers(filteredMarkers)
+  }, [selectedTickers])
+
+  return (
+    <Box>
+      <Typography variant="h6" sx={{ mb: 2, fontWeight: 600 }}>
+        Earnings
+      </Typography>
+      <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 2, mb: 2 }}>
+        <FormControl size="small" sx={{ minWidth: 120 }}>
+          <InputLabel id="earnings-chart-timeframe">Timeframe</InputLabel>
+          <Select
+            labelId="earnings-chart-timeframe"
+            value={timeframe}
+            label="Timeframe"
+            onChange={(e) => setTimeframe(e.target.value as '1D' | '1W')}
+          >
+            <MenuItem value="1D">1D</MenuItem>
+            <MenuItem value="1W">1W</MenuItem>
+          </Select>
+        </FormControl>
+        <FormControl size="small" sx={{ minWidth: 120 }}>
+          <InputLabel id="earnings-chart-period">Období</InputLabel>
+          <Select
+            labelId="earnings-chart-period"
+            value={period}
+            label="Období"
+            onChange={(e) => setPeriod(e.target.value as 'year' | '5years')}
+          >
+            <MenuItem value="year">Rok</MenuItem>
+            <MenuItem value="5years">5 let</MenuItem>
+          </Select>
+        </FormControl>
+        {period === 'year' && (
+          <FormControl size="small" sx={{ minWidth: 120 }}>
+            <InputLabel id="earnings-chart-year">Rok</InputLabel>
+            <Select
+              labelId="earnings-chart-year"
+              value={year}
+              label="Rok"
+              onChange={(e) => setYear(Number(e.target.value))}
+            >
+              {Array.from({ length: YEAR_MAX - YEAR_MIN + 1 }, (_, i) => YEAR_MIN + i).map((y) => (
+                <MenuItem key={y} value={y}>
+                  {y}
+                </MenuItem>
+              ))}
+            </Select>
+          </FormControl>
+        )}
+        <FormControl size="small" sx={{ minWidth: 200, maxWidth: 400 }}>
+          <InputLabel id="earnings-chart-tickers">Ticker</InputLabel>
+          <Select
+            labelId="earnings-chart-tickers"
+            multiple
+            value={selectedTickers}
+            label="Ticker"
+            onChange={(e) => setSelectedTickers(typeof e.target.value === 'string' ? e.target.value.split(',') : e.target.value)}
+            renderValue={(selected) => {
+              const selectedArray = selected as string[]
+              if (selectedArray.length === 0) return ''
+              if (selectedArray.length === 1) return selectedArray[0]
+              const text = selectedArray.join(', ')
+              // Pokud je text delší než cca 30 znaků, zobraz počet místo seznamu
+              if (text.length > 30) {
+                return `${selectedArray.length} tickerů`
+              }
+              return text
+            }}
+            sx={{
+              '& .MuiSelect-select': {
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+              },
+            }}
+          >
+            {MAG7_TICKERS.map((ticker) => (
+              <MenuItem key={ticker} value={ticker}>
+                {ticker}
+              </MenuItem>
+            ))}
+          </Select>
+        </FormControl>
+      </Box>
+      <Box sx={{ width: '100%', minHeight: 420, position: 'relative' }}>
+        {loading && (
+          <Box
+            sx={{
+              position: 'absolute',
+              inset: 0,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              background: '#131722',
+              color: '#d1d4dc',
+              fontSize: '0.875rem',
+            }}
+          >
+            Načítám data…
+          </Box>
+        )}
+        <div ref={containerRef} style={{ width: '100%', minHeight: 420 }} />
+      </Box>
+    </Box>
+  )
+}
+
+type InstrumentType = 'MNQ' | 'FFR' | 'GC' | 'DXY' | '10Y' | '2Y' | 'M2SL' | 'VIX' | 'MES'
+
+const getInstrumentName = (instrument: InstrumentType): string => {
+  switch (instrument) {
+    case 'MNQ':
+      return 'MNQ'
+    case 'FFR':
+      return 'Federal Funds Rate'
+    case 'GC':
+      return 'Gold (GC)'
+    case 'DXY':
+      return 'DXY (US Dollar Index)'
+    case '10Y':
+      return '10Y Treasury Yield'
+    case '2Y':
+      return '2Y Treasury Yield'
+    case 'M2SL':
+      return 'M2 Money Supply'
+    case 'VIX':
+      return 'VIX (Volatility Index)'
+    case 'MES':
+      return 'MES (Micro S&P 500)'
+  }
+}
+
+/** Crossover graf: vybraný instrument (levá osa) + vybraný instrument (pravá osa). */
+function FederalFundsRateCrossoverChart() {
+  const containerRef = useRef<HTMLDivElement>(null)
+  const chartRef = useRef<ReturnType<typeof createChart> | null>(null)
+  const [timeframe, setTimeframe] = useState<'1D' | '1W'>('1D')
+  const [period, setPeriod] = useState<'year' | '5years'>('year')
+  const [year, setYear] = useState(() => new Date().getFullYear())
+  const [leftAxisType, setLeftAxisType] = useState<InstrumentType>('MNQ')
+  const [rightAxisType, setRightAxisType] = useState<InstrumentType>('FFR')
+  const [loading, setLoading] = useState(true)
+
+  useEffect(() => {
+    if (!containerRef.current) return
+    let cancelled = false
+    setLoading(true)
+
+    // Urči rozsah dat podle period
+    let endDate: Date
+    let startDate: Date
+    if (period === '5years') {
+      endDate = new Date()
+      endDate.setHours(23, 59, 59, 999)
+      startDate = new Date(2020, 2, 1) // MARCH 2020
+      startDate.setHours(0, 0, 0, 0)
+    } else {
+      endDate = new Date(year, 11, 31)
+      endDate.setHours(23, 59, 59, 999)
+      startDate = new Date(year, 0, 1)
+      startDate.setHours(0, 0, 0, 0)
+    }
+
+    // Helper function to load data for an instrument
+    const loadInstrumentData = async (instrument: InstrumentType): Promise<DayBar[] | Awaited<ReturnType<typeof loadFederalFundsRateData>>> => {
+      if (instrument === 'MNQ') {
+        const bars = await loadBarsForDateRange(startDate, endDate, 'MNQ')
+        const dailyBars = aggregateBars(bars, MINUTES_PER_DAY)
+        return timeframe === '1W' ? aggregateDailyToWeekly(dailyBars) : dailyBars
+      } else if (instrument === 'FFR') {
+        return await loadFederalFundsRateData()
+      } else if (instrument === 'GC') {
+        const bars = await loadGCBarsForDateRange(startDate, endDate)
+        return timeframe === '1W' ? aggregateDailyToWeekly(bars) : bars
+      } else if (instrument === 'DXY') {
+        // DXY - already weekly
+        return await loadDXYBarsForDateRange(startDate, endDate)
+      } else if (instrument === '10Y') {
+        // 10Y Treasury Yield - daily data
+        const bars = await loadTreasury10YBarsForDateRange(startDate, endDate)
+        return timeframe === '1W' ? aggregateDailyToWeekly(bars) : bars
+      } else if (instrument === '2Y') {
+        // 2Y Treasury Yield - daily data
+        const bars = await loadTreasury2YBarsForDateRange(startDate, endDate)
+        return timeframe === '1W' ? aggregateDailyToWeekly(bars) : bars
+      } else if (instrument === 'M2SL') {
+        // M2SL - monthly data (forward-filled to daily)
+        const bars = await loadM2SLBarsForDateRange(startDate, endDate)
+        return timeframe === '1W' ? aggregateDailyToWeekly(bars) : bars
+      } else if (instrument === 'VIX') {
+        // VIX - daily data
+        const bars = await loadVIXBarsForDateRange(startDate, endDate)
+        return timeframe === '1W' ? aggregateDailyToWeekly(bars) : bars
+      } else {
+        // MES - daily data
+        const bars = await loadMESBarsForDateRange(startDate, endDate)
+        return timeframe === '1W' ? aggregateDailyToWeekly(bars) : bars
+      }
+    }
+
+    Promise.all([loadInstrumentData(leftAxisType), loadInstrumentData(rightAxisType)])
+      .then(([leftAxisData, rightAxisData]) => {
+        if (cancelled || !containerRef.current) return
+        setLoading(false)
+
+        while (containerRef.current.firstChild) {
+          containerRef.current.removeChild(containerRef.current.firstChild)
+        }
+        const chart = createChart(containerRef.current, {
+          layout: {
+            background: { type: ColorType.Solid, color: '#131722' },
+            textColor: '#d1d4dc',
+          },
+          grid: {
+            vertLines: { color: '#2B2B43' },
+            horzLines: { color: '#363C4E' },
+          },
+          width: containerRef.current.clientWidth,
+          height: 420,
+          leftPriceScale: {
+            borderColor: '#485c7b',
+            scaleMargins: { top: 0.1, bottom: 0.1 },
+            visible: true,
+          },
+          rightPriceScale: {
+            borderColor: '#485c7b',
+            scaleMargins: { top: 0.1, bottom: 0.1 },
+            visible: true,
+          },
+          timeScale: { borderColor: '#485c7b', timeVisible: true, secondsVisible: false },
+        })
+        chartRef.current = chart
+
+        // Helper function to get instrument color and precision
+        const getInstrumentConfig = (instrument: InstrumentType) => {
+          switch (instrument) {
+            case 'MNQ':
+              return { color: '#26a69a', precision: 0, minMove: 1 }
+            case 'FFR':
+              return { color: '#ff9800', precision: 2, minMove: 0.01 }
+            case 'GC':
+              return { color: '#ffd700', precision: 2, minMove: 0.01 }
+            case 'DXY':
+              return { color: '#9c27b0', precision: 2, minMove: 0.01 }
+            case '10Y':
+              return { color: '#2196f3', precision: 2, minMove: 0.01 }
+            case '2Y':
+              return { color: '#00bcd4', precision: 2, minMove: 0.01 }
+            case 'M2SL':
+              return { color: '#4caf50', precision: 1, minMove: 0.1 }
+            case 'VIX':
+              return { color: '#f44336', precision: 2, minMove: 0.01 }
+            case 'MES':
+              return { color: '#e91e63', precision: 0, minMove: 1 }
+          }
+        }
+
+        // Helper function to render instrument data on an axis
+        const renderInstrument = (
+          instrument: InstrumentType,
+          data: DayBar[] | Awaited<ReturnType<typeof loadFederalFundsRateData>>,
+          priceScaleId: 'left' | 'right'
+        ) => {
+          const config = getInstrumentConfig(instrument)
+          
+          if (instrument === 'FFR') {
+            const fedRates = data as Awaited<ReturnType<typeof loadFederalFundsRateData>>
+            const periodStart = startDate.getTime()
+            const periodEnd = endDate.getTime()
+            const fedRatesFiltered = fedRates.filter(
+              (r) => r.date.getTime() >= periodStart && r.date.getTime() <= periodEnd
+            )
+
+            if (fedRatesFiltered.length > 0) {
+              const series = chart.addSeries(LineSeries, {
+                color: config.color,
+                lineWidth: 2,
+                priceScaleId,
+                priceFormat: {
+                  type: 'price',
+                  precision: config.precision,
+                  minMove: config.minMove,
+                },
+              })
+              series.setData(
+                fedRatesFiltered.map((r) => {
+                  const timeSec = Math.floor(
+                    Date.UTC(r.date.getFullYear(), r.date.getMonth(), r.date.getDate()) / 1000
+                  ) as UTCTimestamp
+                  return {
+                    time: timeSec,
+                    value: r.rate,
+                  }
+                })
+              )
+            }
+          } else {
+            const bars = data as DayBar[]
+            if (bars.length > 0) {
+              const series = chart.addSeries(LineSeries, {
+                color: config.color,
+                lineWidth: 2,
+                priceScaleId,
+                priceFormat: {
+                  type: 'price',
+                  precision: config.precision,
+                  minMove: config.minMove,
+                },
+              })
+              series.setData(
+                bars.map((b) => ({
+                  time: b.time as UTCTimestamp,
+                  value: b.close,
+                }))
+              )
+            }
+          }
+        }
+
+        // Render left axis instrument
+        renderInstrument(leftAxisType, leftAxisData, 'left')
+
+        // Render right axis instrument (only if different from left)
+        if (rightAxisType !== leftAxisType) {
+          renderInstrument(rightAxisType, rightAxisData, 'right')
+        }
+
+        chart.timeScale().fitContent()
       })
       .catch(() => setLoading(false))
 
@@ -286,25 +893,112 @@ function FundamentalsChartsBlock() {
         chartRef.current = null
       }
     }
-  }, [year])
+  }, [year, timeframe, period, leftAxisType, rightAxisType])
 
   return (
     <Box>
-      <FormControl size="small" sx={{ minWidth: 120, mb: 2 }}>
-        <InputLabel id="fundamentals-chart-year">Rok</InputLabel>
-        <Select
-          labelId="fundamentals-chart-year"
-          value={year}
-          label="Rok"
-          onChange={(e) => setYear(Number(e.target.value))}
-        >
-          {Array.from({ length: YEAR_MAX - YEAR_MIN + 1 }, (_, i) => YEAR_MIN + i).map((y) => (
-            <MenuItem key={y} value={y}>
-              {y}
-            </MenuItem>
-          ))}
-        </Select>
-      </FormControl>
+      <Typography variant="h6" sx={{ mb: 2, fontWeight: 600 }}>
+        {getInstrumentName(leftAxisType)} vs {getInstrumentName(rightAxisType)}
+      </Typography>
+      <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 2, mb: 2 }}>
+        <FormControl size="small" sx={{ minWidth: 120 }}>
+          <InputLabel id="crossover-chart-timeframe">Timeframe</InputLabel>
+          <Select
+            labelId="crossover-chart-timeframe"
+            value={timeframe}
+            label="Timeframe"
+            onChange={(e) => setTimeframe(e.target.value as '1D' | '1W')}
+          >
+            <MenuItem value="1D">1D</MenuItem>
+            <MenuItem value="1W">1W</MenuItem>
+          </Select>
+        </FormControl>
+        <FormControl size="small" sx={{ minWidth: 120 }}>
+          <InputLabel id="crossover-chart-period">Období</InputLabel>
+          <Select
+            labelId="crossover-chart-period"
+            value={period}
+            label="Období"
+            onChange={(e) => setPeriod(e.target.value as 'year' | '5years')}
+          >
+            <MenuItem value="year">Rok</MenuItem>
+            <MenuItem value="5years">5 let</MenuItem>
+          </Select>
+        </FormControl>
+        {period === 'year' && (
+          <FormControl size="small" sx={{ minWidth: 120 }}>
+            <InputLabel id="crossover-chart-year">Rok</InputLabel>
+            <Select
+              labelId="crossover-chart-year"
+              value={year}
+              label="Rok"
+              onChange={(e) => setYear(Number(e.target.value))}
+            >
+              {Array.from({ length: YEAR_MAX - YEAR_MIN + 1 }, (_, i) => YEAR_MIN + i).map((y) => (
+                <MenuItem key={y} value={y}>
+                  {y}
+                </MenuItem>
+              ))}
+            </Select>
+          </FormControl>
+        )}
+        <FormControl size="small" sx={{ minWidth: 150 }}>
+          <InputLabel id="crossover-chart-left-axis">Levá osa</InputLabel>
+          <Select
+            labelId="crossover-chart-left-axis"
+            value={leftAxisType}
+            label="Levá osa"
+            onChange={(e) => {
+              const newLeft = e.target.value as InstrumentType
+              setLeftAxisType(newLeft)
+              // If right axis is same as new left, change right to something else
+              if (newLeft === rightAxisType) {
+                const options: InstrumentType[] = ['MNQ', 'FFR', 'GC', 'DXY', '10Y', '2Y', 'M2SL', 'VIX', 'MES']
+                const other = options.find((opt) => opt !== newLeft)
+                if (other) setRightAxisType(other)
+              }
+            }}
+          >
+            <MenuItem value="MNQ">MNQ</MenuItem>
+            <MenuItem value="FFR">Federal Funds Rate</MenuItem>
+            <MenuItem value="GC">Gold (GC)</MenuItem>
+            <MenuItem value="DXY">DXY (US Dollar Index)</MenuItem>
+            <MenuItem value="10Y">10Y Treasury Yield</MenuItem>
+            <MenuItem value="2Y">2Y Treasury Yield</MenuItem>
+            <MenuItem value="M2SL">M2 Money Supply</MenuItem>
+            <MenuItem value="VIX">VIX (Volatility Index)</MenuItem>
+            <MenuItem value="MES">MES (Micro S&P 500)</MenuItem>
+          </Select>
+        </FormControl>
+        <FormControl size="small" sx={{ minWidth: 150 }}>
+          <InputLabel id="crossover-chart-right-axis">Pravá osa</InputLabel>
+          <Select
+            labelId="crossover-chart-right-axis"
+            value={rightAxisType}
+            label="Pravá osa"
+            onChange={(e) => {
+              const newRight = e.target.value as InstrumentType
+              setRightAxisType(newRight)
+              // If left axis is same as new right, change left to something else
+              if (newRight === leftAxisType) {
+                const options: InstrumentType[] = ['MNQ', 'FFR', 'GC', 'DXY', '10Y', '2Y', 'M2SL', 'VIX', 'MES']
+                const other = options.find((opt) => opt !== newRight)
+                if (other) setLeftAxisType(other)
+              }
+            }}
+          >
+            <MenuItem value="MNQ">MNQ</MenuItem>
+            <MenuItem value="FFR">Federal Funds Rate</MenuItem>
+            <MenuItem value="GC">Gold (GC)</MenuItem>
+            <MenuItem value="DXY">DXY (US Dollar Index)</MenuItem>
+            <MenuItem value="10Y">10Y Treasury Yield</MenuItem>
+            <MenuItem value="2Y">2Y Treasury Yield</MenuItem>
+            <MenuItem value="M2SL">M2 Money Supply</MenuItem>
+            <MenuItem value="VIX">VIX (Volatility Index)</MenuItem>
+            <MenuItem value="MES">MES (Micro S&P 500)</MenuItem>
+          </Select>
+        </FormControl>
+      </Box>
       <Box sx={{ width: '100%', minHeight: 420, position: 'relative' }}>
         {loading && (
           <Box
@@ -329,672 +1023,31 @@ function FundamentalsChartsBlock() {
 }
 
 export function AnalyticsFundamentals() {
-  const [subTab, setSubTab] = useState<FundamentalsSubTab>('Overview')
-  const { sessions } = useSession()
-  const allTrades = useMemo(() => sessions.flatMap((s) => s.trades), [sessions])
-
-  const redFolderStats = useMemo(
-    () => computeRedFolderNewsStats(allTrades),
-    [allTrades]
-  )
-
-  const { newsDayTrades, normalDayTrades } = useMemo(() => {
-    const newsDay = allTrades.filter((t) => t.details?.redFolderNews?.length)
-    const normalDay = allTrades.filter(
-      (t) => !t.details?.redFolderNews?.length
-    )
-    return { newsDayTrades: newsDay, normalDayTrades: normalDay }
-  }, [allTrades])
-
-  const newsDayStats = useMemo(() => {
-    const n = newsDayTrades.length
-    const wins = newsDayTrades.filter((t) => t.pnl > 0).length
-    const totalEarnings = newsDayTrades.reduce((s, t) => s + t.pnl, 0)
-    const uniqueDays = new Set(newsDayTrades.map(tradeDateKey)).size
-    return {
-      winRate: n ? (wins / n) * 100 : 0,
-      totalTrades: n,
-      totalEarnings,
-      avgEarningsPerDay: uniqueDays ? totalEarnings / uniqueDays : 0,
-    }
-  }, [newsDayTrades])
-
-  const normalDayStats = useMemo(() => {
-    const n = normalDayTrades.length
-    const wins = normalDayTrades.filter((t) => t.pnl > 0).length
-    const totalEarnings = normalDayTrades.reduce((s, t) => s + t.pnl, 0)
-    const uniqueDays = new Set(normalDayTrades.map(tradeDateKey)).size
-    return {
-      winRate: n ? (wins / n) * 100 : 0,
-      totalTrades: n,
-      totalEarnings,
-      avgEarningsPerDay: uniqueDays ? totalEarnings / uniqueDays : 0,
-    }
-  }, [normalDayTrades])
-
-  const pieByNewsType = useMemo(
-    () =>
-      redFolderStats.map((row) => ({
-        name: row.type,
-        value: row.trades,
-      })),
-    [redFolderStats]
-  )
-
-  const pieNewsVsNormal = useMemo(
-    () => [
-      { name: 'Red folder news day', value: newsDayTrades.length },
-      { name: 'Ostatní dny', value: normalDayTrades.length },
-    ],
-    [newsDayTrades.length, normalDayTrades.length]
-  )
-
-  // --- Earnings: statistiky podle tickeru a Earnings day vs ostatní dny ---
-  const earningsStats = useMemo(
-    () => computeEarningsStats(allTrades),
-    [allTrades]
-  )
-
-  const { earningsDayTrades, otherDayTradesEarnings } = useMemo(() => {
-    const earningsDay = allTrades.filter((t) => t.details?.earnings?.length)
-    const other = allTrades.filter((t) => !t.details?.earnings?.length)
-    return { earningsDayTrades: earningsDay, otherDayTradesEarnings: other }
-  }, [allTrades])
-
-  const earningsDayStats = useMemo(() => {
-    const n = earningsDayTrades.length
-    const wins = earningsDayTrades.filter((t) => t.pnl > 0).length
-    const totalEarnings = earningsDayTrades.reduce((s, t) => s + t.pnl, 0)
-    const uniqueDays = new Set(earningsDayTrades.map(tradeDateKey)).size
-    return {
-      winRate: n ? (wins / n) * 100 : 0,
-      totalTrades: n,
-      totalEarnings,
-      avgEarningsPerDay: uniqueDays ? totalEarnings / uniqueDays : 0,
-    }
-  }, [earningsDayTrades])
-
-  const otherDayStatsEarnings = useMemo(() => {
-    const n = otherDayTradesEarnings.length
-    const wins = otherDayTradesEarnings.filter((t) => t.pnl > 0).length
-    const totalEarnings = otherDayTradesEarnings.reduce((s, t) => s + t.pnl, 0)
-    const uniqueDays = new Set(otherDayTradesEarnings.map(tradeDateKey)).size
-    return {
-      winRate: n ? (wins / n) * 100 : 0,
-      totalTrades: n,
-      totalEarnings,
-      avgEarningsPerDay: uniqueDays ? totalEarnings / uniqueDays : 0,
-    }
-  }, [otherDayTradesEarnings])
-
-  const pieByEarningsTicker = useMemo(
-    () =>
-      earningsStats.map((row) => ({
-        name: row.ticker,
-        value: row.trades,
-      })),
-    [earningsStats]
-  )
-
-  const pieEarningsVsNormal = useMemo(
-    () => [
-      { name: 'Earnings day', value: earningsDayTrades.length },
-      { name: 'Ostatní dny', value: otherDayTradesEarnings.length },
-    ],
-    [earningsDayTrades.length, otherDayTradesEarnings.length]
-  )
-
   return (
     <Box>
-      {/* Horizontální lišta: Overview | Charts */}
+      <FundamentalsChartsBlock />
       <Box
         sx={{
-          display: 'flex',
-          gap: 0.5,
-          mb: 2,
-          pb: 1.5,
-          borderBottom: 1,
+          mt: 5,
+          mb: 3,
+          borderTop: 2,
           borderColor: 'divider',
+          pt: 4,
         }}
       >
-        {(['Overview', 'Charts'] as const).map((tab) => (
-          <Box
-            key={tab}
-            onClick={() => setSubTab(tab)}
-            sx={{
-              px: 2,
-              py: 0.75,
-              borderRadius: 1,
-              cursor: 'pointer',
-              fontWeight: subTab === tab ? 600 : 400,
-              color: subTab === tab ? 'primary.main' : 'text.secondary',
-              bgcolor: subTab === tab ? 'action.selected' : 'transparent',
-              '&:hover': { bgcolor: 'action.hover' },
-            }}
-          >
-            <Typography variant="subtitle2" component="span">
-              {tab}
-            </Typography>
-          </Box>
-        ))}
+        <EarningsChartsBlock />
       </Box>
-
-      {subTab === 'Charts' && <FundamentalsChartsBlock />}
-
-      {subTab === 'Overview' && (
-      <Grid container spacing={2}>
-        {/* Red Folder News – statistiky podle typu */}
-        <Grid item xs={12}>
-          <Typography variant="subtitle1" sx={{ fontWeight: 600, mb: 2, mt: 1 }}>
-            Red Folder News – statistiky podle typu
-          </Typography>
-        </Grid>
-        <Grid item xs={12}>
-          <TableContainer component={Paper} variant="outlined" sx={{ borderRadius: 1.5 }}>
-            <Table size="small" stickyHeader>
-              <TableHead>
-                <TableRow>
-                  <TableCell sx={{ fontWeight: 600 }}>Typ (Red folder)</TableCell>
-                  <TableCell align="right" sx={{ fontWeight: 600 }}>
-                    Obchodů
-                  </TableCell>
-                  <TableCell align="right" sx={{ fontWeight: 600 }}>
-                    Win rate
-                  </TableCell>
-                  <TableCell align="right" sx={{ fontWeight: 600 }}>
-                    Prům. výhra
-                  </TableCell>
-                  <TableCell align="right" sx={{ fontWeight: 600 }}>
-                    Prům. ztráta
-                  </TableCell>
-                  <TableCell align="right" sx={{ fontWeight: 600 }}>
-                    Long win rate
-                  </TableCell>
-                  <TableCell align="right" sx={{ fontWeight: 600 }}>
-                    Short win rate
-                  </TableCell>
-                </TableRow>
-              </TableHead>
-              <TableBody>
-                {redFolderStats.length === 0 ? (
-                  <TableRow>
-                    <TableCell colSpan={7} align="center" color="text.secondary">
-                      Žádné obchody s vyplněným Red folder news.
-                    </TableCell>
-                  </TableRow>
-                ) : (
-                  redFolderStats.map((row) => (
-                    <TableRow key={row.type} hover>
-                      <TableCell>{row.type}</TableCell>
-                      <TableCell align="right">{row.trades}</TableCell>
-                      <TableCell align="right">{formatPercent(row.winRate)}</TableCell>
-                      <TableCell align="right" sx={{ color: 'success.main' }}>
-                        {formatUsd(row.avgWin)}
-                      </TableCell>
-                      <TableCell align="right" sx={{ color: 'error.main' }}>
-                        {formatUsd(-row.avgLoss)}
-                      </TableCell>
-                      <TableCell align="right">
-                        {row.longWinRate != null ? formatPercent(row.longWinRate) : '—'}
-                      </TableCell>
-                      <TableCell align="right">
-                        {row.shortWinRate != null ? formatPercent(row.shortWinRate) : '—'}
-                      </TableCell>
-                    </TableRow>
-                  ))
-                )}
-              </TableBody>
-            </Table>
-          </TableContainer>
-        </Grid>
-
-        {/* News day vs Normal day – jeden vizuální kontejner: řádky se 1 stat blokem na sloupec, pod tím 2 koláče */}
-        <Grid item xs={12}>
-          <Typography variant="subtitle1" sx={{ fontWeight: 600, mb: 2, mt: 3 }}>
-            News day vs Normal day
-          </Typography>
-        </Grid>
-        <Grid item xs={12}>
-          <Paper variant="outlined" sx={{ borderRadius: 1.5, overflow: 'hidden' }}>
-            <Box
-              sx={{
-                display: 'grid',
-                gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' },
-                gridTemplateRows: 'auto auto',
-                minHeight: 320,
-              }}
-            >
-              {/* Levý blok: 4 řádky, na každém řádku 1 stat blok News day a 1 Normal day */}
-              <Box
-                sx={{
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 1,
-                  p: 2,
-                  borderRight: { md: 1 },
-                  borderBottom: { xs: 1, md: 0 },
-                  borderColor: 'divider',
-                }}
-              >
-                <Box sx={{ display: 'flex', gap: 1, mb: 0.5 }}>
-                  <Typography variant="subtitle2" color="primary" sx={{ fontWeight: 600, flex: 1 }}>
-                    News day
-                  </Typography>
-                  <Typography variant="subtitle2" color="primary" sx={{ fontWeight: 600, flex: 1 }}>
-                    Normal day
-                  </Typography>
-                </Box>
-                <Box sx={{ display: 'flex', gap: 1, alignItems: 'stretch' }}>
-                  <Box sx={{ flex: 1 }}>
-                    <StatCard title="Win rate" noChart>
-                      <Typography variant="h6" sx={{ fontWeight: 600 }}>
-                        {formatPercent(newsDayStats.winRate)}
-                      </Typography>
-                    </StatCard>
-                  </Box>
-                  <Box sx={{ flex: 1 }}>
-                    <StatCard title="Win rate" noChart>
-                      <Typography variant="h6" sx={{ fontWeight: 600 }}>
-                        {formatPercent(normalDayStats.winRate)}
-                      </Typography>
-                    </StatCard>
-                  </Box>
-                </Box>
-                <Box sx={{ display: 'flex', gap: 1, alignItems: 'stretch' }}>
-                  <Box sx={{ flex: 1 }}>
-                    <StatCard title="Total trades" noChart>
-                      <Typography variant="h6" sx={{ fontWeight: 600 }}>
-                        {newsDayStats.totalTrades}
-                      </Typography>
-                    </StatCard>
-                  </Box>
-                  <Box sx={{ flex: 1 }}>
-                    <StatCard title="Total trades" noChart>
-                      <Typography variant="h6" sx={{ fontWeight: 600 }}>
-                        {normalDayStats.totalTrades}
-                      </Typography>
-                    </StatCard>
-                  </Box>
-                </Box>
-                <Box sx={{ display: 'flex', gap: 1, alignItems: 'stretch' }}>
-                  <Box sx={{ flex: 1 }}>
-                    <StatCard title="Total earnings" noChart>
-                      <Typography variant="h6" sx={{ fontWeight: 600, color: 'success.main' }}>
-                        {formatUsd(newsDayStats.totalEarnings)}
-                      </Typography>
-                    </StatCard>
-                  </Box>
-                  <Box sx={{ flex: 1 }}>
-                    <StatCard title="Total earnings" noChart>
-                      <Typography variant="h6" sx={{ fontWeight: 600, color: 'success.main' }}>
-                        {formatUsd(normalDayStats.totalEarnings)}
-                      </Typography>
-                    </StatCard>
-                  </Box>
-                </Box>
-                <Box sx={{ display: 'flex', gap: 1, alignItems: 'stretch' }}>
-                  <Box sx={{ flex: 1 }}>
-                    <StatCard title="Avg earnings/day" noChart>
-                      <Typography variant="h6" sx={{ fontWeight: 600 }}>
-                        {formatUsd(newsDayStats.avgEarningsPerDay)}
-                      </Typography>
-                    </StatCard>
-                  </Box>
-                  <Box sx={{ flex: 1 }}>
-                    <StatCard title="Avg earnings/day" noChart>
-                      <Typography variant="h6" sx={{ fontWeight: 600 }}>
-                        {formatUsd(normalDayStats.avgEarningsPerDay)}
-                      </Typography>
-                    </StatCard>
-                  </Box>
-                </Box>
-              </Box>
-
-              {/* Pravý blok: 2 koláče pod sebou, stejná celková výška jako levý blok */}
-              <Box
-                sx={{
-                  display: 'flex',
-                  flexDirection: 'column',
-                  flex: 1,
-                  minHeight: 320,
-                }}
-              >
-                <Box sx={{ flex: 1, minHeight: 160, p: 2, display: 'flex', flexDirection: 'column' }}>
-                  <Typography variant="subtitle2" sx={{ fontWeight: 600, mb: 1 }}>
-                    Poměr obchodů podle typu Red folder news
-                  </Typography>
-                  <Box sx={{ flex: 1, minHeight: 140 }}>
-                    {pieByNewsType.length === 0 ? (
-                      <Typography variant="body2" color="text.secondary" align="center" sx={{ pt: 2 }}>
-                        Žádná data
-                      </Typography>
-                    ) : (
-                      <ResponsiveContainer width="100%" height="100%">
-                        <PieChart>
-                          <Pie
-                            data={pieByNewsType}
-                            cx="50%"
-                            cy="50%"
-                            innerRadius={40}
-                            outerRadius={70}
-                            paddingAngle={2}
-                            dataKey="value"
-                            label={({ name, percent }) => `${name} ${(percent * 100).toFixed(0)}%`}
-                            labelLine={false}
-                          >
-                            {pieByNewsType.map((_, index) => (
-                              <Cell key={`cell-${index}`} fill={PIE_COLORS[index % PIE_COLORS.length]} />
-                            ))}
-                          </Pie>
-                          <Tooltip formatter={(value: number) => [`${value} obchodů`, 'Počet']} />
-                        </PieChart>
-                      </ResponsiveContainer>
-                    )}
-                  </Box>
-                </Box>
-                <Box
-                  sx={{
-                    flex: 1,
-                    minHeight: 160,
-                    p: 2,
-                    borderTop: 1,
-                    borderColor: 'divider',
-                    display: 'flex',
-                    flexDirection: 'column',
-                  }}
-                >
-                  <Typography variant="subtitle2" sx={{ fontWeight: 600, mb: 1 }}>
-                    Poměr obchodů: Red folder news day vs ostatní dny
-                  </Typography>
-                  <Box sx={{ flex: 1, minHeight: 140 }}>
-                    {newsDayTrades.length === 0 && normalDayTrades.length === 0 ? (
-                      <Typography variant="body2" color="text.secondary" align="center" sx={{ pt: 2 }}>
-                        Žádné obchody
-                      </Typography>
-                    ) : (
-                      <ResponsiveContainer width="100%" height="100%">
-                        <PieChart>
-                          <Pie
-                            data={pieNewsVsNormal}
-                            cx="50%"
-                            cy="50%"
-                            innerRadius={40}
-                            outerRadius={70}
-                            paddingAngle={2}
-                            dataKey="value"
-                            label={({ name, percent }) => `${name} ${(percent * 100).toFixed(0)}%`}
-                            labelLine={false}
-                          >
-                            <Cell fill="#2196f3" />
-                            <Cell fill="#9e9e9e" />
-                          </Pie>
-                          <Tooltip formatter={(value: number) => [`${value} obchodů`, 'Počet']} />
-                        </PieChart>
-                      </ResponsiveContainer>
-                    )}
-                  </Box>
-                </Box>
-              </Box>
-            </Box>
-          </Paper>
-        </Grid>
-
-        {/* Earnings – statistiky podle tickeru */}
-        <Grid item xs={12}>
-          <Typography variant="subtitle1" sx={{ fontWeight: 600, mb: 2, mt: 3 }}>
-            Earnings – statistiky podle tickeru
-          </Typography>
-        </Grid>
-        <Grid item xs={12}>
-          <TableContainer component={Paper} variant="outlined" sx={{ borderRadius: 1.5 }}>
-            <Table size="small" stickyHeader>
-              <TableHead>
-                <TableRow>
-                  <TableCell sx={{ fontWeight: 600 }}>Ticker (Earnings)</TableCell>
-                  <TableCell align="right" sx={{ fontWeight: 600 }}>
-                    Obchodů
-                  </TableCell>
-                  <TableCell align="right" sx={{ fontWeight: 600 }}>
-                    Win rate
-                  </TableCell>
-                  <TableCell align="right" sx={{ fontWeight: 600 }}>
-                    Prům. výhra
-                  </TableCell>
-                  <TableCell align="right" sx={{ fontWeight: 600 }}>
-                    Prům. ztráta
-                  </TableCell>
-                  <TableCell align="right" sx={{ fontWeight: 600 }}>
-                    Long win rate
-                  </TableCell>
-                  <TableCell align="right" sx={{ fontWeight: 600 }}>
-                    Short win rate
-                  </TableCell>
-                </TableRow>
-              </TableHead>
-              <TableBody>
-                {earningsStats.length === 0 ? (
-                  <TableRow>
-                    <TableCell colSpan={7} align="center" color="text.secondary">
-                      Žádné obchody s vyplněným Earnings.
-                    </TableCell>
-                  </TableRow>
-                ) : (
-                  earningsStats.map((row) => (
-                    <TableRow key={row.ticker} hover>
-                      <TableCell>{row.ticker}</TableCell>
-                      <TableCell align="right">{row.trades}</TableCell>
-                      <TableCell align="right">{formatPercent(row.winRate)}</TableCell>
-                      <TableCell align="right" sx={{ color: 'success.main' }}>
-                        {formatUsd(row.avgWin)}
-                      </TableCell>
-                      <TableCell align="right" sx={{ color: 'error.main' }}>
-                        {formatUsd(-row.avgLoss)}
-                      </TableCell>
-                      <TableCell align="right">
-                        {row.longWinRate != null ? formatPercent(row.longWinRate) : '—'}
-                      </TableCell>
-                      <TableCell align="right">
-                        {row.shortWinRate != null ? formatPercent(row.shortWinRate) : '—'}
-                      </TableCell>
-                    </TableRow>
-                  ))
-                )}
-              </TableBody>
-            </Table>
-          </TableContainer>
-        </Grid>
-
-        {/* Earnings day vs Ostatní dny – koláče vlevo, stat bloky vpravo */}
-        <Grid item xs={12}>
-          <Typography variant="subtitle1" sx={{ fontWeight: 600, mb: 2, mt: 3 }}>
-            Earnings day vs Ostatní dny
-          </Typography>
-        </Grid>
-        <Grid item xs={12}>
-          <Paper variant="outlined" sx={{ borderRadius: 1.5, overflow: 'hidden' }}>
-            <Box
-              sx={{
-                display: 'grid',
-                gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' },
-                minHeight: 320,
-              }}
-            >
-              {/* Levý blok: 2 koláče pod sebou */}
-              <Box
-                sx={{
-                  display: 'flex',
-                  flexDirection: 'column',
-                  flex: 1,
-                  minHeight: 320,
-                  borderRight: { md: 1 },
-                  borderBottom: { xs: 1, md: 0 },
-                  borderColor: 'divider',
-                }}
-              >
-                <Box sx={{ flex: 1, minHeight: 160, p: 2, display: 'flex', flexDirection: 'column' }}>
-                  <Typography variant="subtitle2" sx={{ fontWeight: 600, mb: 1 }}>
-                    Poměr obchodů podle Earnings tickeru
-                  </Typography>
-                  <Box sx={{ flex: 1, minHeight: 140 }}>
-                    {pieByEarningsTicker.length === 0 ? (
-                      <Typography variant="body2" color="text.secondary" align="center" sx={{ pt: 2 }}>
-                        Žádná data
-                      </Typography>
-                    ) : (
-                      <ResponsiveContainer width="100%" height="100%">
-                        <PieChart>
-                          <Pie
-                            data={pieByEarningsTicker}
-                            cx="50%"
-                            cy="50%"
-                            innerRadius={40}
-                            outerRadius={70}
-                            paddingAngle={2}
-                            dataKey="value"
-                            label={({ name, percent }) => `${name} ${(percent * 100).toFixed(0)}%`}
-                            labelLine={false}
-                          >
-                            {pieByEarningsTicker.map((_, index) => (
-                              <Cell key={`cell-e-${index}`} fill={PIE_COLORS[index % PIE_COLORS.length]} />
-                            ))}
-                          </Pie>
-                          <Tooltip formatter={(value: number) => [`${value} obchodů`, 'Počet']} />
-                        </PieChart>
-                      </ResponsiveContainer>
-                    )}
-                  </Box>
-                </Box>
-                <Box
-                  sx={{
-                    flex: 1,
-                    minHeight: 160,
-                    p: 2,
-                    borderTop: 1,
-                    borderColor: 'divider',
-                    display: 'flex',
-                    flexDirection: 'column',
-                  }}
-                >
-                  <Typography variant="subtitle2" sx={{ fontWeight: 600, mb: 1 }}>
-                    Poměr obchodů: Earnings day vs ostatní dny
-                  </Typography>
-                  <Box sx={{ flex: 1, minHeight: 140 }}>
-                    {earningsDayTrades.length === 0 && otherDayTradesEarnings.length === 0 ? (
-                      <Typography variant="body2" color="text.secondary" align="center" sx={{ pt: 2 }}>
-                        Žádné obchody
-                      </Typography>
-                    ) : (
-                      <ResponsiveContainer width="100%" height="100%">
-                        <PieChart>
-                          <Pie
-                            data={pieEarningsVsNormal}
-                            cx="50%"
-                            cy="50%"
-                            innerRadius={40}
-                            outerRadius={70}
-                            paddingAngle={2}
-                            dataKey="value"
-                            label={({ name, percent }) => `${name} ${(percent * 100).toFixed(0)}%`}
-                            labelLine={false}
-                          >
-                            <Cell fill="#4caf50" />
-                            <Cell fill="#9e9e9e" />
-                          </Pie>
-                          <Tooltip formatter={(value: number) => [`${value} obchodů`, 'Počet']} />
-                        </PieChart>
-                      </ResponsiveContainer>
-                    )}
-                  </Box>
-                </Box>
-              </Box>
-
-              {/* Pravý blok: 4 řádky, na každém řádku 1 stat blok Earnings day a 1 Ostatní dny */}
-              <Box
-                sx={{
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 1,
-                  p: 2,
-                }}
-              >
-                <Box sx={{ display: 'flex', gap: 1, mb: 0.5 }}>
-                  <Typography variant="subtitle2" color="primary" sx={{ fontWeight: 600, flex: 1 }}>
-                    Earnings day
-                  </Typography>
-                  <Typography variant="subtitle2" color="primary" sx={{ fontWeight: 600, flex: 1 }}>
-                    Ostatní dny
-                  </Typography>
-                </Box>
-                <Box sx={{ display: 'flex', gap: 1, alignItems: 'stretch' }}>
-                  <Box sx={{ flex: 1 }}>
-                    <StatCard title="Win rate" noChart>
-                      <Typography variant="h6" sx={{ fontWeight: 600 }}>
-                        {formatPercent(earningsDayStats.winRate)}
-                      </Typography>
-                    </StatCard>
-                  </Box>
-                  <Box sx={{ flex: 1 }}>
-                    <StatCard title="Win rate" noChart>
-                      <Typography variant="h6" sx={{ fontWeight: 600 }}>
-                        {formatPercent(otherDayStatsEarnings.winRate)}
-                      </Typography>
-                    </StatCard>
-                  </Box>
-                </Box>
-                <Box sx={{ display: 'flex', gap: 1, alignItems: 'stretch' }}>
-                  <Box sx={{ flex: 1 }}>
-                    <StatCard title="Total trades" noChart>
-                      <Typography variant="h6" sx={{ fontWeight: 600 }}>
-                        {earningsDayStats.totalTrades}
-                      </Typography>
-                    </StatCard>
-                  </Box>
-                  <Box sx={{ flex: 1 }}>
-                    <StatCard title="Total trades" noChart>
-                      <Typography variant="h6" sx={{ fontWeight: 600 }}>
-                        {otherDayStatsEarnings.totalTrades}
-                      </Typography>
-                    </StatCard>
-                  </Box>
-                </Box>
-                <Box sx={{ display: 'flex', gap: 1, alignItems: 'stretch' }}>
-                  <Box sx={{ flex: 1 }}>
-                    <StatCard title="Total earnings" noChart>
-                      <Typography variant="h6" sx={{ fontWeight: 600, color: 'success.main' }}>
-                        {formatUsd(earningsDayStats.totalEarnings)}
-                      </Typography>
-                    </StatCard>
-                  </Box>
-                  <Box sx={{ flex: 1 }}>
-                    <StatCard title="Total earnings" noChart>
-                      <Typography variant="h6" sx={{ fontWeight: 600, color: 'success.main' }}>
-                        {formatUsd(otherDayStatsEarnings.totalEarnings)}
-                      </Typography>
-                    </StatCard>
-                  </Box>
-                </Box>
-                <Box sx={{ display: 'flex', gap: 1, alignItems: 'stretch' }}>
-                  <Box sx={{ flex: 1 }}>
-                    <StatCard title="Avg earnings/day" noChart>
-                      <Typography variant="h6" sx={{ fontWeight: 600 }}>
-                        {formatUsd(earningsDayStats.avgEarningsPerDay)}
-                      </Typography>
-                    </StatCard>
-                  </Box>
-                  <Box sx={{ flex: 1 }}>
-                    <StatCard title="Avg earnings/day" noChart>
-                      <Typography variant="h6" sx={{ fontWeight: 600 }}>
-                        {formatUsd(otherDayStatsEarnings.avgEarningsPerDay)}
-                      </Typography>
-                    </StatCard>
-                  </Box>
-                </Box>
-              </Box>
-            </Box>
-          </Paper>
-        </Grid>
-      </Grid>
-      )}
+      <Box
+        sx={{
+          mt: 5,
+          mb: 3,
+          borderTop: 2,
+          borderColor: 'divider',
+          pt: 4,
+        }}
+      >
+        <FederalFundsRateCrossoverChart />
+      </Box>
     </Box>
   )
 }

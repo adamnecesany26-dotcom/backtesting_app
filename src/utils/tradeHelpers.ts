@@ -1,4 +1,11 @@
 import type { Trade } from '../types'
+import {
+  getIdealRFromDetails,
+  getRealizedRFromDetails,
+  getSessionOfZone,
+  isTradeFormData,
+  type TradeFormData,
+} from '../types/tradeForm'
 
 export function getDuration(t: Trade): string {
   const entry = new Date(t.entryTime).getTime()
@@ -10,21 +17,55 @@ export function getDuration(t: Trade): string {
   return `${h}h ${m}m`
 }
 
+/** Realized R: from details.realizedR (new form) or legacy computation. */
+export function getRealizedR(t: Trade): number | null {
+  if (!t.details) return null
+  return getRealizedRFromDetails(t.details, t.pnl)
+}
+
+/** Ideal R: planned target points (weighted by contracts) / SL points. */
+export function getIdealR(t: Trade): number | null {
+  if (!t.details) return null
+  const r = getIdealRFromDetails(t.details)
+  return r > 0 ? r : null
+}
+
+/** MFE v R: z details.mfeR (nový form) nebo —. */
+export function getMfeR(t: Trade): number | null {
+  if (!t.details || !isTradeFormData(t.details)) return null
+  const d = t.details as TradeFormData
+  const r = Number(d.mfeR)
+  return d.mfeR !== '' && Number.isFinite(r) ? r : null
+}
+
+/** MAE v R: z details.maeR (nový form) nebo —. */
+export function getMaeR(t: Trade): number | null {
+  if (!t.details || !isTradeFormData(t.details)) return null
+  const d = t.details as TradeFormData
+  const r = Number(d.maeR)
+  return d.maeR !== '' && Number.isFinite(r) ? r : null
+}
+
+/** Session z času vstupu (Asia / London / New York / NY afternoon). */
+export function getSessionFromTrade(t: Trade): string {
+  const date = getTradeDate(t)
+  const h = date.getHours()
+  const m = date.getMinutes()
+  const timeStr = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`
+  return getSessionOfZone(timeStr) || '—'
+}
+
+/** Pro zpětnou kompatibilitu: vrací Realized R (stejná čísla jako R). */
 export function getRRR(t: Trade): number | null {
-  const d = t.details
-  if (!d || d.stopLossPoints === '' || d.stopLossPoints === undefined) return null
-  const sl = Number(d.stopLossPoints)
-  const vpp = d.valuePerPoint
-  const contracts = d.totalContracts
-  const risk = sl * contracts * vpp
-  if (risk <= 0) return null
-  let reward = 0
-  for (const tp of d.takeProfits ?? []) {
-    reward += (Number(tp.realizedPoints) || 0) * (tp.contracts || 0) * vpp
-  }
-  const rrr = reward / risk
-  // RRR 0 (e.g. stopped out) doesn't make sense; minimum meaningful is 1:1
-  return rrr === 0 ? 1 : rrr
+  return getRealizedR(t)
+}
+
+/** Formát Realized R pro zobrazení: -1R, 0R, 2.5R, nebo — */
+export function formatR(r: number | null): string {
+  if (r === null) return '—'
+  if (r === -1) return '-1R'
+  if (r === 0) return '0R'
+  return `${r.toFixed(2)}R`
 }
 
 export function getTradeDate(t: Trade): Date {

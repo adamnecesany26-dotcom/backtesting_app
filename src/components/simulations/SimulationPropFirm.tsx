@@ -11,7 +11,7 @@ import {
   Grid,
   LinearProgress,
 } from '@mui/material'
-import { PlayArrow as PlayIcon, Refresh as RefreshIcon, Stop as StopIcon } from '@mui/icons-material'
+import { PlayArrow as PlayIcon, Refresh as RefreshIcon } from '@mui/icons-material'
 import {
   LineChart,
   Line,
@@ -25,7 +25,6 @@ import {
 import { useSession } from '../../context/SessionContext'
 import {
   runMultiplePropFirmSimulations,
-  groupTradesByDay,
   type PropFirmParams,
   type PropFirmRunResult,
 } from '../../utils/propFirmSimulation'
@@ -68,8 +67,6 @@ export function SimulationPropFirm() {
   const [minTradingDays, setMinTradingDays] = useState(DEFAULT_MIN_DAYS)
   const [stopType, setStopType] = useState<'static' | 'trailing'>('static')
   const [results, setResults] = useState<PropFirmRunResult[]>([])
-
-  const dayGroups = useMemo(() => groupTradesByDay(trades), [trades])
 
   const handleRun = () => {
     setPhase('running')

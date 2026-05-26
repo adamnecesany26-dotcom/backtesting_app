@@ -11,7 +11,7 @@ export interface ChartDataPoint {
 
 export function aggregateTimeSeries(
   dataPoints: ChartDataPoint[],
-  options?: { value2Key?: string }
+  _options?: { value2Key?: string }
 ): ChartDataPoint[] {
   if (dataPoints.length === 0) return []
   const dates = dataPoints.map((p) => p.date)

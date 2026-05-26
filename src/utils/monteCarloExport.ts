@@ -190,7 +190,7 @@ export function exportToMarkdown(results: MonteCarloResults): string {
   md += `- Number of Simulations: ${config.numSimulations.toLocaleString()}\n`
   md += `- Trades per Simulation: ${config.numTradesPerSimulation}\n`
   md += `- Capital Model: ${config.capitalModel}\n`
-  md += `- Position Sizing: ${config.positionSizing}\n`
+  md += `- Position Sizing: ${(config as MonteCarloParams & { positionSizing?: string }).positionSizing ?? config.capitalModel}\n`
   md += `- Shuffle Method: ${config.shuffleMethod}\n\n`
 
   md += `## Summary Statistics\n\n`

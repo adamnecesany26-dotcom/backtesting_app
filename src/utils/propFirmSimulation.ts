@@ -88,7 +88,7 @@ export function runPropFirmSimulation(
 
       // Update trailing stop if needed
       if (stopType === 'trailing') {
-        const tradeMaxEquity = trade.details?.maxEquity ?? equity
+        const tradeMaxEquity = (trade.details as { maxEquity?: number } | undefined)?.maxEquity ?? equity
         maxEquity = Math.max(maxEquity, tradeMaxEquity)
         trailingStop = maxEquity - capitalMinusStop
       }
@@ -116,9 +116,7 @@ export function runPropFirmSimulation(
   }
 
   // Determine if passed: must not have failed AND must have reached target with min trading days
-  // Important: If equity never reached target (even if above stop), evaluation fails
-  // If equity hit stop, evaluation fails immediately
-  const passed = !failed && equity >= target && tradingDays >= minTradingDays
+  const passed = !failed && targetReached
 
   return {
     passed,

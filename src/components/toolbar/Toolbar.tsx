@@ -6,19 +6,15 @@ import {
   FormControl,
   InputLabel,
   Button,
-  TextField,
 } from '@mui/material'
-import { Add } from '@mui/icons-material'
+import { Add, Settings as SessionsIcon } from '@mui/icons-material'
 import { useSession } from '../../context/SessionContext'
 import { motion } from 'framer-motion'
 import { AddTradeModal } from '../add-trade-modal/AddTradeModal'
+import { ManageSessionsModal } from './ManageSessionsModal'
 
-export const CATEGORIES = ['Dashboard', 'Journal', 'Analytics', 'Simulations'] as const
+export const CATEGORIES = ['Dashboard', 'Journal', 'Analytics'] as const
 export type Category = (typeof CATEGORIES)[number]
-
-function formatCapital(v: number) {
-  return new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 }).format(v)
-}
 
 interface ToolbarProps {
   activeCategory: Category
@@ -26,23 +22,12 @@ interface ToolbarProps {
 }
 
 export const Toolbar = ({ activeCategory, onCategoryChange }: ToolbarProps) => {
-  const { sessions, currentSession, setCurrentSession, initialCapital, setInitialCapital } =
-    useSession()
+  const { sessions, currentSession, setCurrentSession } = useSession()
   const [addTradeModalOpen, setAddTradeModalOpen] = useState(false)
-  const [capitalInput, setCapitalInput] = useState(() => formatCapital(initialCapital))
+  const [manageSessionsOpen, setManageSessionsOpen] = useState(false)
 
   const handleSessionChange = (sessionId: string) => {
     setCurrentSession(sessionId)
-  }
-
-  const handleCapitalBlur = () => {
-    const n = Number(capitalInput.replace(/\s/g, ''))
-    if (!Number.isNaN(n) && n > 0) {
-      setInitialCapital(n)
-      setCapitalInput(formatCapital(n))
-    } else {
-      setCapitalInput(formatCapital(initialCapital))
-    }
   }
 
   return (
@@ -93,22 +78,15 @@ export const Toolbar = ({ activeCategory, onCategoryChange }: ToolbarProps) => {
           </Select>
         </FormControl>
 
-        <TextField
+        <Button
+          variant="outlined"
           size="small"
-          label="Initial capital size"
-          value={capitalInput}
-          onChange={(e) => setCapitalInput(e.target.value)}
-          onBlur={handleCapitalBlur}
-          onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()}
-          sx={{
-            width: 160,
-            '& .MuiOutlinedInput-root': { borderRadius: 1.5 },
-          }}
-          inputProps={{ inputMode: 'numeric' }}
-          InputProps={{
-            endAdornment: <Box component="span" sx={{ ml: 0.5, fontSize: '0.875rem', color: 'text.secondary' }}>USD</Box>,
-          }}
-        />
+          startIcon={<SessionsIcon />}
+          onClick={() => setManageSessionsOpen(true)}
+          sx={{ '& .MuiOutlinedInput-root': { borderRadius: 1.5 } }}
+        >
+          Add session
+        </Button>
       </Box>
 
       <Box
@@ -173,6 +151,10 @@ export const Toolbar = ({ activeCategory, onCategoryChange }: ToolbarProps) => {
       <AddTradeModal
         open={addTradeModalOpen}
         onClose={() => setAddTradeModalOpen(false)}
+      />
+      <ManageSessionsModal
+        open={manageSessionsOpen}
+        onClose={() => setManageSessionsOpen(false)}
       />
     </Box>
   )

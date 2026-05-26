@@ -1,16 +1,20 @@
 import { useState } from 'react'
-import { Box } from '@mui/material'
+import { Box, Typography } from '@mui/material'
 import { motion } from 'framer-motion'
 import { Toolbar, CATEGORIES, type Category } from '../toolbar/Toolbar'
 import { Dashboard } from '../dashboard/Dashboard'
 import { JournalView } from '../journal/JournalView'
 import { AnalyticsView } from '../analytics/AnalyticsView'
-import { SimulationsView } from '../simulations/SimulationsView'
+import { DevelopmentView } from '../development/DevelopmentView'
 
-export const MainContent = () => {
+interface MainContentProps {
+  activeSection: 'Testing' | 'Development'
+}
+
+export const MainContent = ({ activeSection }: MainContentProps) => {
   const [activeCategory, setActiveCategory] = useState<Category>(CATEGORIES[0])
 
-  const renderContent = () => {
+  const renderTestingContent = () => {
     switch (activeCategory) {
       case 'Dashboard':
         return <Dashboard />
@@ -18,8 +22,6 @@ export const MainContent = () => {
         return <JournalView />
       case 'Analytics':
         return <AnalyticsView />
-      case 'Simulations':
-        return <SimulationsView />
       default:
         return <Dashboard />
     }
@@ -39,11 +41,21 @@ export const MainContent = () => {
         flexDirection: 'column',
       }}
     >
-      <Toolbar
-        activeCategory={activeCategory}
-        onCategoryChange={setActiveCategory}
-      />
-      <Box sx={{ mt: 2 }}>{renderContent()}</Box>
+      {activeSection === 'Testing' ? (
+        <>
+          <Toolbar activeCategory={activeCategory} onCategoryChange={setActiveCategory} />
+          <Box sx={{ mt: 2 }}>{renderTestingContent()}</Box>
+        </>
+      ) : (
+        <>
+          <Box sx={{ mb: 2 }}>
+            <Typography variant="h6" sx={{ fontWeight: 600 }}>
+              Development
+            </Typography>
+          </Box>
+          <DevelopmentView />
+        </>
+      )}
     </Box>
   )
 }

@@ -1,5 +1,5 @@
 import type { Trade } from '../types'
-import type { TradeFormData, TakeProfitRow } from '../types/tradeForm'
+import type { LegacyDetails } from '../types/tradeForm'
 
 const SESSION_ID = 'session-1'
 const CAPITAL = 50000
@@ -16,7 +16,7 @@ function trade(
   entryPrice: number,
   exitPrice: number,
   pnl: number,
-  details: TradeFormData
+  details: LegacyDetails
 ): Trade {
   return {
     id,
@@ -30,20 +30,14 @@ function trade(
     exitTime: new Date(`${date}T${exitTime}`),
     pnl,
     pnlPercent: (pnl / CAPITAL) * 100,
-    notes: details.notes,
+    notes: details.notes as string | undefined,
     details,
   }
 }
 
-function tpRow(index: number, targetOption: string, contracts: number, targetPoints: number, realizedPoints: number): TakeProfitRow {
-  return {
-    id: `tp-${index}-${Date.now()}`,
-    index,
-    targetOption,
-    contracts,
-    targetInPoints: targetPoints,
-    realizedPoints,
-  }
+type LegacyTpRow = NonNullable<LegacyDetails['takeProfits']>[number]
+function tpRow(targetOption: string, contracts: number, targetInPoints: number, realizedPoints: number): LegacyTpRow {
+  return { targetOption, contracts, targetInPoints, realizedPoints }
 }
 
 /** Jediný výchozí obchod (2. 2. 2026) – použit při prvním načtení, když v localStorage nic není. */
@@ -88,8 +82,8 @@ export const mockTradesSession1: Trade[] = [
       stopLossFinalPoints: 20,
       slStrategy: 'Static SL',
       takeProfits: [
-        tpRow(1, 'TP1', 1, 40, 40),
-        tpRow(2, 'TP2', 1, 60, 40),
+        tpRow('TP1', 1, 40, 40),
+        tpRow('TP2', 1, 60, 40),
       ],
       notes: '',
       rating: 0,

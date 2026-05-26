@@ -9,7 +9,6 @@ import {
   TableContainer,
   TableHead,
   TableRow,
-  TablePagination,
   useTheme,
   Button,
   Dialog,
@@ -17,26 +16,19 @@ import {
   DialogContent,
   DialogContentText,
   DialogActions,
+  IconButton,
 } from '@mui/material'
-import { Delete as DeleteIcon } from '@mui/icons-material'
+import { Delete as DeleteIcon, Edit as EditIcon, Add as AddIcon } from '@mui/icons-material'
 import { useSession } from '../../context/SessionContext'
-import { getDuration, getRRR, formatTradeDate } from '../../utils/tradeHelpers'
+import { getDuration, getRRR, formatTradeDate, formatR } from '../../utils/tradeHelpers'
 import type { Trade } from '../../types'
+import { AddTradeModal } from '../add-trade-modal/AddTradeModal'
 
-const ROWS_PER_PAGE = 10
-
-function formatTime(t: Trade, field: 'entryTime' | 'exitTime'): string {
-  const d = t[field]
-  const date = typeof d === 'string' ? new Date(d) : d
-  return date.toLocaleTimeString(undefined, {
-    hour: '2-digit',
-    minute: '2-digit',
-  })
-}
+const MAX_VISIBLE_TRADES = 50
 
 export function TradingLog() {
   const theme = useTheme()
-  const { currentSession, clearAllTrades } = useSession()
+  const { currentSession, clearAllTrades, deleteTrade } = useSession()
   const rawTrades = currentSession?.trades ?? []
   const trades = useMemo(
     () =>
@@ -46,38 +38,40 @@ export function TradingLog() {
     [rawTrades]
   )
 
-  const [page, setPage] = useState(0)
   const [confirmDialogOpen, setConfirmDialogOpen] = useState(false)
+  const [deleteOneTrade, setDeleteOneTrade] = useState<Trade | null>(null)
+  const [editingTrade, setEditingTrade] = useState<Trade | null>(null)
+  const [addModalOpen, setAddModalOpen] = useState(false)
+
+  const handleDeleteOneTrade = () => {
+    if (currentSession && deleteOneTrade) {
+      deleteTrade(currentSession.id, deleteOneTrade.id)
+      setDeleteOneTrade(null)
+    }
+  }
 
   const handleClearAllTrades = () => {
     if (currentSession) {
       clearAllTrades(currentSession.id)
-      setPage(0) // Reset to first page
       setConfirmDialogOpen(false)
     }
   }
 
-  const formatUsd = (n: number) =>
-    new Intl.NumberFormat('en-US', {
-      style: 'currency',
-      currency: 'USD',
-      minimumFractionDigits: 0,
-      maximumFractionDigits: 0,
-    }).format(n)
-
-  const paginatedTrades = useMemo(() => {
-    const start = page * ROWS_PER_PAGE
-    return trades.slice(start, start + ROWS_PER_PAGE)
-  }, [trades, page])
-
+  const visibleTrades = useMemo(() => trades.slice(0, MAX_VISIBLE_TRADES), [trades])
   const isDark = theme.palette.mode === 'dark'
   const headerBg = isDark ? 'rgba(255,255,255,0.08)' : 'rgba(255,255,255,0.95)'
+
+  const modalOpen = addModalOpen || Boolean(editingTrade)
+  const handleCloseModal = () => {
+    setAddModalOpen(false)
+    setEditingTrade(null)
+  }
 
   return (
     <Paper
       variant="outlined"
       sx={{
-        mt: 3,
+        mt: 2,
         borderRadius: 1.5,
         backgroundColor: isDark ? 'rgba(255,255,255,0.04)' : 'rgba(255,255,255,0.8)',
         border: '1px solid',
@@ -97,50 +91,58 @@ export function TradingLog() {
         <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
           Trading log
         </Typography>
-        {trades.length > 0 && (
+        <Box sx={{ display: 'flex', gap: 1 }}>
           <Button
-            variant="outlined"
-            color="error"
+            variant="contained"
             size="small"
-            startIcon={<DeleteIcon />}
-            onClick={() => setConfirmDialogOpen(true)}
-            sx={{ minWidth: 'auto' }}
+            startIcon={<AddIcon />}
+            onClick={() => setAddModalOpen(true)}
+            disabled={!currentSession}
           >
-            Vymazat všechny obchody
+            Přidat obchod
           </Button>
-        )}
+          {trades.length > 0 && (
+            <Button
+              variant="outlined"
+              color="error"
+              size="small"
+              startIcon={<DeleteIcon />}
+              onClick={() => setConfirmDialogOpen(true)}
+              sx={{ minWidth: 'auto' }}
+            >
+              Vymazat všechny obchody
+            </Button>
+          )}
+        </Box>
       </Box>
       <TableContainer sx={{ maxHeight: 440 }}>
         <Table size="small" stickyHeader>
           <TableHead>
             <TableRow>
-              <TableCell sx={{ fontWeight: 600, backgroundColor: headerBg }}>#</TableCell>
               <TableCell sx={{ fontWeight: 600, backgroundColor: headerBg }}>Date</TableCell>
               <TableCell sx={{ fontWeight: 600, backgroundColor: headerBg }}>Position</TableCell>
-              <TableCell sx={{ fontWeight: 600, backgroundColor: headerBg }}>Ticker</TableCell>
-              <TableCell sx={{ fontWeight: 600, backgroundColor: headerBg }}>Entry</TableCell>
-              <TableCell sx={{ fontWeight: 600, backgroundColor: headerBg }}>Exit</TableCell>
+              <TableCell sx={{ fontWeight: 600, backgroundColor: headerBg }}>R</TableCell>
               <TableCell sx={{ fontWeight: 600, backgroundColor: headerBg }}>Duration</TableCell>
-              <TableCell sx={{ fontWeight: 600, backgroundColor: headerBg }}>Contracts</TableCell>
-              <TableCell sx={{ fontWeight: 600, backgroundColor: headerBg }}>P/L</TableCell>
-              <TableCell sx={{ fontWeight: 600, backgroundColor: headerBg }}>P/L %</TableCell>
-              <TableCell sx={{ fontWeight: 600, backgroundColor: headerBg }}>RRR</TableCell>
+              <TableCell sx={{ fontWeight: 600, backgroundColor: headerBg }} align="center">
+                Upravit
+              </TableCell>
+              <TableCell sx={{ fontWeight: 600, backgroundColor: headerBg }} align="center">
+                Smazat
+              </TableCell>
             </TableRow>
           </TableHead>
           <TableBody>
-            {paginatedTrades.length === 0 ? (
+            {visibleTrades.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={11} align="center" sx={{ py: 4 }}>
-                  <Typography color="text.secondary">No trades</Typography>
+                <TableCell colSpan={6} align="center" sx={{ py: 4 }}>
+                  <Typography color="text.secondary">Žádné obchody. Klikněte na „Přidat obchod“.</Typography>
                 </TableCell>
               </TableRow>
             ) : (
-              paginatedTrades.map((t, i) => {
-                const rrr = getRRR(t)
-                const globalIndex = page * ROWS_PER_PAGE + i + 1
+              visibleTrades.map((t) => {
+                const r = getRRR(t)
                 return (
                   <TableRow key={t.id} hover>
-                    <TableCell>{globalIndex}</TableCell>
                     <TableCell>{formatTradeDate(t)}</TableCell>
                     <TableCell>
                       <Typography
@@ -153,35 +155,27 @@ export function TradingLog() {
                         {t.side === 'long' ? 'Long' : 'Short'}
                       </Typography>
                     </TableCell>
-                    <TableCell>{t.symbol}</TableCell>
-                    <TableCell>{formatTime(t, 'entryTime')}</TableCell>
-                    <TableCell>{formatTime(t, 'exitTime')}</TableCell>
+                    <TableCell>{formatR(r)}</TableCell>
                     <TableCell>{getDuration(t)}</TableCell>
-                    <TableCell>{t.quantity}</TableCell>
-                    <TableCell>
-                      <Typography
-                        variant="body2"
-                        sx={{
-                          fontWeight: 600,
-                          color: t.pnl >= 0 ? 'success.main' : 'error.main',
-                        }}
+                    <TableCell align="center">
+                      <IconButton
+                        size="small"
+                        color="primary"
+                        aria-label="Upravit obchod"
+                        onClick={() => setEditingTrade(t)}
                       >
-                        {formatUsd(t.pnl)}
-                      </Typography>
+                        <EditIcon fontSize="small" />
+                      </IconButton>
                     </TableCell>
-                    <TableCell>
-                      <Typography
-                        variant="body2"
-                        sx={{
-                          color: t.pnl >= 0 ? 'success.main' : 'error.main',
-                        }}
+                    <TableCell align="center">
+                      <IconButton
+                        size="small"
+                        color="error"
+                        aria-label="Smazat obchod"
+                        onClick={() => setDeleteOneTrade(t)}
                       >
-                        {t.pnlPercent >= 0 ? '+' : ''}
-                        {t.pnlPercent.toFixed(2)}%
-                      </Typography>
-                    </TableCell>
-                    <TableCell>
-                      {rrr != null ? rrr.toFixed(2) : '—'}
+                        <DeleteIcon fontSize="small" />
+                      </IconButton>
                     </TableCell>
                   </TableRow>
                 )
@@ -190,19 +184,41 @@ export function TradingLog() {
           </TableBody>
         </Table>
       </TableContainer>
-      {trades.length > ROWS_PER_PAGE && (
-        <TablePagination
-          component="div"
-          count={trades.length}
-          page={page}
-          onPageChange={(_, newPage) => setPage(newPage)}
-          rowsPerPage={ROWS_PER_PAGE}
-          rowsPerPageOptions={[ROWS_PER_PAGE]}
-          labelDisplayedRows={({ from, to, count }) =>
-            `${from}–${to} of ${count}`
-          }
-        />
+      {trades.length > MAX_VISIBLE_TRADES && (
+        <Typography variant="body2" color="text.secondary" sx={{ px: 2, py: 1 }}>
+          Zobrazeno posledních {MAX_VISIBLE_TRADES} z {trades.length} obchodů. Celou historii najdete v Journalu.
+        </Typography>
       )}
+
+      <Dialog
+        open={Boolean(deleteOneTrade)}
+        onClose={() => setDeleteOneTrade(null)}
+        aria-labelledby="delete-one-trade-dialog-title"
+        aria-describedby="delete-one-trade-dialog-description"
+      >
+        <DialogTitle id="delete-one-trade-dialog-title">
+          Smazat tento obchod?
+        </DialogTitle>
+        <DialogContent>
+          <DialogContentText id="delete-one-trade-dialog-description">
+            {deleteOneTrade && (
+              <>
+                Opravdu chcete smazat obchod {deleteOneTrade.symbol}{' '}
+                {deleteOneTrade.side === 'long' ? 'Long' : 'Short'} ze dne{' '}
+                {formatTradeDate(deleteOneTrade)}? Tato akce je nevratná.
+              </>
+            )}
+          </DialogContentText>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setDeleteOneTrade(null)} color="inherit">
+            Zrušit
+          </Button>
+          <Button onClick={handleDeleteOneTrade} color="error" variant="contained">
+            Smazat obchod
+          </Button>
+        </DialogActions>
+      </Dialog>
 
       <Dialog
         open={confirmDialogOpen}
@@ -228,6 +244,12 @@ export function TradingLog() {
           </Button>
         </DialogActions>
       </Dialog>
+
+      <AddTradeModal
+        open={modalOpen}
+        onClose={handleCloseModal}
+        editTrade={editingTrade}
+      />
     </Paper>
   )
 }

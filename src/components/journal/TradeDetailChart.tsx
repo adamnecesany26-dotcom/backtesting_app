@@ -12,6 +12,7 @@ import {
   type SeriesMarker,
 } from 'lightweight-charts'
 import type { Trade } from '../../types'
+import { getValuePerPoint as getVPPFromDetails, getStopLossPoints, isLegacyDetails } from '../../types/tradeForm'
 import {
   loadBarsForDay,
   loadBarsForDayRange,
@@ -19,15 +20,9 @@ import {
   type DayBar,
 } from '../../utils/priceDataLoader'
 
-export type Timeframe = 1 | 5 | 15 | 60 | 240
+export type Timeframe = 1 | 5 | 15 | 30 | 60 | 120 | 240 | 1440
 
-const TIMEFRAME_DAYS_BACK: Record<Timeframe, number> = {
-  1: 0,
-  5: 2,
-  15: 6,
-  60: 18,
-  240: 40,
-}
+const DEFAULT_DAYS_BACK = 3
 
 const TF_TOOLBAR_HEIGHT = 44
 
@@ -54,7 +49,7 @@ function asNumber(value: unknown): number {
 
 /** valuePerPoint z trade (details nebo odhad). */
 function getValuePerPoint(trade: Trade): number {
-  const v = asNumber(trade.details?.valuePerPoint)
+  const v = getVPPFromDetails(trade.details)
   return v > 0 ? v : 2
 }
 
@@ -64,7 +59,7 @@ function getValuePerPoint(trade: Trade): number {
 function getEntryPrice(trade: Trade): number {
   const v = asNumber(trade.entryPrice)
   if (v > 0) return v
-  const d = asNumber(trade.details?.entryPrice)
+  const d = asNumber((trade.details as Record<string, unknown>)?.entryPrice)
   if (d > 0) return d
   const exit = getExitPrice(trade)
   if (exit > 0 && trade.quantity && trade.pnl != null) {
@@ -82,9 +77,10 @@ function getEntryPrice(trade: Trade): number {
 function getExitPrice(trade: Trade): number {
   const v = asNumber(trade.exitPrice)
   if (v !== 0) return v
-  const d = asNumber(trade.details?.exitPrice)
+  const detailsRecord = trade.details as Record<string, unknown> | undefined
+  const d = asNumber(detailsRecord?.exitPrice)
   if (d !== 0) return d
-  const entry = asNumber(trade.entryPrice) || asNumber(trade.details?.entryPrice)
+  const entry = asNumber(trade.entryPrice) || asNumber((trade.details as Record<string, unknown>)?.entryPrice)
   if (entry > 0 && trade.quantity && trade.pnl != null) {
     const vpp = getValuePerPoint(trade)
     const pts = vpp > 0 ? trade.pnl / (trade.quantity * vpp) : 0
@@ -110,7 +106,7 @@ function getSLAndTPLevels(
   const isLong = trade.side === 'long'
   const levels: { price: number; color: string; title: string }[] = []
 
-  const slPoints = asNumber(d.stopLossPoints)
+  const slPoints = getStopLossPoints(d)
   if (slPoints > 0) {
     levels.push({
       price: isLong ? entry - slPoints : entry + slPoints,
@@ -119,15 +115,15 @@ function getSLAndTPLevels(
     })
   }
 
-  // Pouze plánovaný target (targetInPoints), ne realizovaný (realizedPoints)
   const tpColor = '#4caf50'
-  ;(d.takeProfits ?? []).forEach((row) => {
-    const pts = asNumber(row.targetInPoints)
+  const takeProfits = (d as { takeProfits?: Array<{ index?: number; targetInPoints?: number | ''; targetPoints?: number | '' }> }).takeProfits ?? []
+  takeProfits.forEach((row, idx) => {
+    const pts = isLegacyDetails(d) ? asNumber(row.targetInPoints) : asNumber(row.targetPoints)
     if (pts <= 0) return
     levels.push({
       price: isLong ? entry + pts : entry - pts,
       color: tpColor,
-      title: `TP${row.index}`,
+      title: `TP${row.index ?? idx + 1}`,
     })
   })
   return levels
@@ -218,6 +214,7 @@ export function TradeDetailChart({ trade, height = 360 }: TradeDetailChartProps)
   const chartRef = useRef<ReturnType<typeof createChart> | null>(null)
   const [loading, setLoading] = useState(true)
   const [timeframe, setTimeframe] = useState<Timeframe>(1)
+  const [daysBack, setDaysBack] = useState(DEFAULT_DAYS_BACK)
 
   useEffect(() => {
     if (!containerRef.current || !trade) return
@@ -227,10 +224,9 @@ export function TradeDetailChart({ trade, height = 360 }: TradeDetailChartProps)
     setLoading(true)
 
     const tradeDate = getTradeDate(trade)
-    const daysBack = TIMEFRAME_DAYS_BACK[timeframe]
 
     const loadPromise =
-      daysBack === 0
+      daysBack <= 0
         ? loadBarsForDay(tradeDate, trade.symbol)
         : loadBarsForDayRange(tradeDate, daysBack, trade.symbol)
 
@@ -295,13 +291,14 @@ export function TradeDetailChart({ trade, height = 360 }: TradeDetailChartProps)
       const slTpLevels = getSLAndTPLevels(trade, entryPrice > 0 ? entryPrice : undefined)
 
       // Debug: log surového obchodu a vypočtených úrovní
+      const dr = trade.details as Record<string, unknown> | undefined
       console.log('[TradeDetailChart] Obchod (raw):', {
         entryPrice: trade.entryPrice,
         exitPrice: trade.exitPrice,
-        detailsEntry: trade.details?.entryPrice,
-        detailsExit: trade.details?.exitPrice,
-        detailsStopLoss: trade.details?.stopLossPoints,
-        detailsTakeProfits: trade.details?.takeProfits,
+        detailsEntry: dr?.entryPrice,
+        detailsExit: dr?.exitPrice,
+        detailsStopLoss: dr?.stopLossPoints ?? dr?.stopLossInPoints,
+        detailsTakeProfits: (trade.details as { takeProfits?: unknown })?.takeProfits,
       })
       console.log('[TradeDetailChart] Úrovně pro obchod (Entry, SL, TP = plánovaný target):', {
         entry: entryPrice,
@@ -391,40 +388,75 @@ export function TradeDetailChart({ trade, height = 360 }: TradeDetailChartProps)
         chartRef.current = null
       }
     }
-  }, [trade, height, timeframe])
+  }, [trade, height, timeframe, daysBack])
 
-  const timeframes: Timeframe[] = [1, 5, 15, 60, 240]
+  const timeframes: { value: Timeframe; label: string }[] = [
+    { value: 1, label: '1m' },
+    { value: 5, label: '5m' },
+    { value: 15, label: '15m' },
+    { value: 30, label: '30m' },
+    { value: 60, label: '1h' },
+    { value: 120, label: '120m' },
+    { value: 240, label: '4h' },
+    { value: 1440, label: '1D' },
+  ]
 
   return (
     <div style={{ width: '100%', minHeight: height, position: 'relative', display: 'flex', flexDirection: 'column' }}>
       <div
         style={{
           display: 'flex',
-          gap: 4,
+          flexWrap: 'wrap',
+          alignItems: 'center',
+          gap: 8,
           padding: '6px 0',
           borderBottom: '1px solid #363C4E',
           marginBottom: 4,
         }}
       >
-        {timeframes.map((tf) => (
-          <button
-            key={tf}
-            type="button"
-            onClick={() => setTimeframe(tf)}
+        <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+          {timeframes.map(({ value, label }) => (
+            <button
+              key={value}
+              type="button"
+              onClick={() => setTimeframe(value)}
+              style={{
+                padding: '4px 10px',
+                fontSize: '0.8125rem',
+                fontWeight: timeframe === value ? 600 : 400,
+                color: timeframe === value ? '#fff' : '#9e9e9e',
+                background: timeframe === value ? '#363C4E' : 'transparent',
+                border: '1px solid #485c7b',
+                borderRadius: 4,
+                cursor: 'pointer',
+              }}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <label style={{ display: 'flex', alignItems: 'center', gap: 6, color: '#9e9e9e', fontSize: '0.8125rem' }}>
+          <span>Dní do historie:</span>
+          <input
+            type="number"
+            min={0}
+            max={60}
+            value={daysBack}
+            onChange={(e) => {
+              const v = parseInt(e.target.value, 10)
+              if (!Number.isNaN(v) && v >= 0) setDaysBack(v)
+            }}
             style={{
-              padding: '4px 10px',
+              width: 48,
+              padding: '4px 6px',
               fontSize: '0.8125rem',
-              fontWeight: timeframe === tf ? 600 : 400,
-              color: timeframe === tf ? '#fff' : '#9e9e9e',
-              background: timeframe === tf ? '#363C4E' : 'transparent',
+              background: '#1e222d',
               border: '1px solid #485c7b',
               borderRadius: 4,
-              cursor: 'pointer',
+              color: '#d1d4dc',
             }}
-          >
-            {tf}m
-          </button>
-        ))}
+          />
+        </label>
       </div>
       {loading && (
         <div

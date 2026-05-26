@@ -67,6 +67,34 @@ function toDateKey(date: Date): string {
   return `${y}${m}${d}`
 }
 
+/** Load all bars from one contract file where dateKey is in [startDateKey, endDateKey] (inclusive). */
+async function loadBarsFromFileInRange(
+  fileName: string,
+  startDateKey: string,
+  endDateKey: string,
+  glob: Record<string, () => Promise<string>>
+): Promise<DayBar[]> {
+  const key = Object.keys(glob).find((k) => k.endsWith(`${fileName}.txt`))
+  if (!key) return []
+  try {
+    const load = glob[key]
+    const raw = await load()
+    const lines = raw.split(/\r?\n/)
+    const bars: DayBar[] = []
+    for (const line of lines) {
+      const dateKey = line.trim().slice(0, 8)
+      if (!dateKey || dateKey.length !== 8) continue
+      if (dateKey < startDateKey || dateKey > endDateKey) continue
+      const bar = parseLine(line)
+      if (bar) bars.push(bar)
+    }
+    bars.sort((a, b) => a.time - b.time)
+    return bars
+  } catch {
+    return []
+  }
+}
+
 // Lazy map of glob: only load when first needed
 let globModules: Record<string, () => Promise<string>> | null = null
 
@@ -116,6 +144,7 @@ export async function loadBarsForDay(date: Date, symbol: string): Promise<DayBar
 /**
  * Load minute bars for tradeDate and N days before (into the past).
  * tradeDate is inclusive; daysBack = 0 means only tradeDate.
+ * Načte každý kontrakt v rozsahu jen jednou a vyfiltruje řádky podle rozsahu datumů.
  */
 export async function loadBarsForDayRange(
   tradeDate: Date,
@@ -125,19 +154,63 @@ export async function loadBarsForDayRange(
   if (symbol !== 'MNQ' || daysBack < 0) return []
   if (daysBack === 0) return loadBarsForDay(tradeDate, symbol)
 
+  const startDate = new Date(tradeDate)
+  startDate.setHours(0, 0, 0, 0)
+  startDate.setDate(startDate.getDate() - daysBack)
+
+  const endDate = new Date(tradeDate)
+  endDate.setHours(23, 59, 59, 999)
+
+  const startDateKey = toDateKey(startDate)
+  const endDateKey = toDateKey(endDate)
+
+  const glob = getGlob()
+  const filesToLoad = new Set<string>()
+
+  for (let d = new Date(startDate); d <= endDate; d.setDate(d.getDate() + 1)) {
+    getPossibleFileNames(d).forEach((name) => filesToLoad.add(name))
+  }
+
   const all: DayBar[] = []
-  for (let i = 0; i <= daysBack; i++) {
-    const d = new Date(tradeDate)
-    d.setDate(d.getDate() - daysBack + i)
-    const dayBars = await loadBarsForDay(d, symbol)
-    all.push(...dayBars)
+  for (const fileName of filesToLoad) {
+    const bars = await loadBarsFromFileInRange(fileName, startDateKey, endDateKey, glob)
+    all.push(...bars)
   }
   all.sort((a, b) => a.time - b.time)
   return all
 }
 
 /**
- * Aggregate 1m bars into larger intervals (5, 15, 60 minutes).
+ * Load all available minute bars between startDate and endDate (inclusive).
+ * Returns all available data even if some days are missing.
+ */
+export async function loadBarsForDateRange(
+  startDate: Date,
+  endDate: Date,
+  symbol: string
+): Promise<DayBar[]> {
+  if (symbol !== 'MNQ') return []
+  if (startDate > endDate) return []
+
+  const all: DayBar[] = []
+  const current = new Date(startDate)
+  current.setHours(0, 0, 0, 0)
+  const end = new Date(endDate)
+  end.setHours(23, 59, 59, 999)
+
+  // Procházej den po dni a načti všechna dostupná data
+  while (current <= end) {
+    const dayBars = await loadBarsForDay(current, symbol)
+    all.push(...dayBars)
+    current.setDate(current.getDate() + 1)
+  }
+
+  all.sort((a, b) => a.time - b.time)
+  return all
+}
+
+/**
+ * Aggregate 1m bars into larger intervals (5, 15, 60 minutes, days, weeks).
  * Each output bar: open = first open, high = max high, low = min low, close = last close; time = bucket start (UTC).
  */
 export function aggregateBars(bars: DayBar[], intervalMinutes: number): DayBar[] {
@@ -160,4 +233,50 @@ export function aggregateBars(bars: DayBar[], intervalMinutes: number): DayBar[]
   return Array.from(map.entries())
     .sort((a, b) => a[0] - b[0])
     .map(([time, ohlc]) => ({ time, ...ohlc }))
+}
+
+/**
+ * Aggregate daily bars into weekly bars.
+ * Each week starts on Monday (ISO week).
+ */
+export function aggregateDailyToWeekly(dailyBars: DayBar[]): DayBar[] {
+  if (dailyBars.length === 0) return []
+  
+  const weeklyMap = new Map<number, { open: number; high: number; low: number; close: number; firstTime: number }>()
+  
+  for (const bar of dailyBars) {
+    const date = new Date(bar.time * 1000)
+    // Get Monday of the week (ISO week starts on Monday)
+    const dayOfWeek = date.getUTCDay() // 0 = Sunday, 1 = Monday, ..., 6 = Saturday
+    const daysToMonday = dayOfWeek === 0 ? 6 : dayOfWeek - 1 // Convert to Monday = 0
+    const monday = new Date(date)
+    monday.setUTCDate(date.getUTCDate() - daysToMonday)
+    monday.setUTCHours(0, 0, 0, 0)
+    const weekStart = Math.floor(monday.getTime() / 1000)
+    
+    const existing = weeklyMap.get(weekStart)
+    if (!existing) {
+      weeklyMap.set(weekStart, {
+        open: bar.open,
+        high: bar.high,
+        low: bar.low,
+        close: bar.close,
+        firstTime: bar.time,
+      })
+    } else {
+      existing.high = Math.max(existing.high, bar.high)
+      existing.low = Math.min(existing.low, bar.low)
+      existing.close = bar.close
+    }
+  }
+  
+  return Array.from(weeklyMap.entries())
+    .sort((a, b) => a[0] - b[0])
+    .map(([weekStart, ohlc]) => ({
+      time: weekStart,
+      open: ohlc.open,
+      high: ohlc.high,
+      low: ohlc.low,
+      close: ohlc.close,
+    }))
 }

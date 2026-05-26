@@ -12,17 +12,18 @@ import {
 } from 'recharts'
 import { useSession } from '../../context/SessionContext'
 import { aggregateCumulativeTimeSeries } from '../../utils/chartHelpers'
+import { getRealizedRFromDetails } from '../../types/tradeForm'
 import type { Trade } from '../../types'
 
 function dateStr(t: Trade): string {
-  const d = t.entryTime
+  const d = t.entryTime as Date | string
   return typeof d === 'string' ? d.slice(0, 10) : new Date(d).toISOString().slice(0, 10)
 }
 
-export function EquityCurve() {
+export function RMultipleCurve() {
   const theme = useTheme()
-  const { currentSession, initialCapital } = useSession()
-  const rawTrades = currentSession?.trades ?? []
+  const { currentSession } = useSession()
+  const rawTrades: Trade[] = currentSession?.trades ?? []
   const trades = useMemo(
     () =>
       [...rawTrades].sort(
@@ -31,34 +32,37 @@ export function EquityCurve() {
     [rawTrades]
   )
 
-  const equityData = useMemo(() => {
+  const rMultipleData = useMemo(() => {
     if (trades.length === 0) {
-      return [{ date: new Date().toISOString().slice(0, 10), value: initialCapital }]
+      return [{ date: new Date().toISOString().slice(0, 10), value: 0 }]
     }
-    let cumulative = 0
+    let cumulativeR = 0
     const points: { date: string; value: number }[] = []
     for (const t of trades) {
-      cumulative += t.pnl
-      points.push({
-        date: dateStr(t),
-        value: initialCapital + cumulative,
-      })
+      const rMultiple = getRealizedRFromDetails(t.details, t.pnl)
+      if (rMultiple !== 0 && rMultiple !== null) {
+        cumulativeR += rMultiple
+        points.push({
+          date: dateStr(t),
+          value: cumulativeR,
+        })
+      }
+    }
+    if (points.length === 0) {
+      return [{ date: new Date().toISOString().slice(0, 10), value: 0 }]
     }
     const aggregated = aggregateCumulativeTimeSeries(points)
     const firstDate = aggregated[0]?.date ?? dateStr(trades[0])
     return [
-      { date: firstDate, value: initialCapital },
+      { date: firstDate, value: 0 },
       ...aggregated,
     ]
-  }, [trades, initialCapital])
+  }, [trades])
 
-  const formatUsd = (n: number) =>
-    new Intl.NumberFormat('en-US', {
-      style: 'currency',
-      currency: 'USD',
-      minimumFractionDigits: 0,
-      maximumFractionDigits: 0,
-    }).format(n)
+  const formatR = (n: number) => {
+    if (n === 0) return '0R'
+    return `${n >= 0 ? '+' : ''}${n.toFixed(2)}R`
+  }
 
   const isDark = theme.palette.mode === 'dark'
   const gridStroke = isDark ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.08)'
@@ -76,17 +80,17 @@ export function EquityCurve() {
       }}
     >
       <Typography variant="subtitle1" sx={{ fontWeight: 600, mb: 1.5 }}>
-        Equity curve
+        R-multiple curve
       </Typography>
       <Box sx={{ width: '100%', height: 320 }}>
         <ResponsiveContainer width="100%" height="100%">
           <LineChart
-            data={equityData}
+            data={rMultipleData}
             margin={{ top: 8, right: 8, left: 8, bottom: 8 }}
           >
             <CartesianGrid strokeDasharray="3 3" stroke={gridStroke} />
             <ReferenceLine
-              y={initialCapital}
+              y={0}
               stroke={theme.palette.text.disabled}
               strokeDasharray="4 4"
             />
@@ -100,7 +104,7 @@ export function EquityCurve() {
               tick={{ fill: theme.palette.text.secondary, fontSize: 11 }}
               tickLine={{ stroke: theme.palette.divider }}
               axisLine={{ stroke: theme.palette.divider }}
-              tickFormatter={(v) => formatUsd(v)}
+              tickFormatter={(v) => formatR(v)}
               domain={['auto', 'auto']}
             />
             <Tooltip
@@ -109,7 +113,7 @@ export function EquityCurve() {
                 border: `1px solid ${theme.palette.divider}`,
                 borderRadius: 8,
               }}
-              formatter={(value: number) => [formatUsd(value), 'Capital']}
+              formatter={(value: number) => [formatR(value), 'Cumulative R']}
               labelFormatter={(label) => String(label)}
             />
             <Line

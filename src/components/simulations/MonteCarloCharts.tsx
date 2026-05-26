@@ -2,7 +2,6 @@ import { useMemo } from 'react'
 import { Box, Paper, Typography } from '@mui/material'
 import type { ReactNode } from 'react'
 import {
-  LineChart,
   Line,
   AreaChart,
   Area,
@@ -21,7 +20,6 @@ import type { MonteCarloResults } from '../../utils/monteCarloSimulation'
 import {
   calculateEquityCurvePercentiles,
   calculateDrawdownPercentiles,
-  type EquityCurvePercentileData,
 } from '../../utils/monteCarloStats'
 
 interface MonteCarloChartsProps {
@@ -458,7 +456,7 @@ export function DrawdownDurationHistogram({ results, tooltip }: MonteCarloCharts
   )
 }
 
-export function StreakAnalysisChart({ results }: MonteCarloChartsProps) {
+export function StreakAnalysisChart({ results, tooltip }: MonteCarloChartsProps) {
   const streakData = useMemo(() => {
     const losingStreaks = results.simulations.map((s) => s.longestLosingStreak)
     const winningStreaks = results.simulations.map((s) => s.longestWinningStreak)
